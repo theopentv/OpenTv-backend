@@ -14,7 +14,7 @@ import {
   visibleProfileFields,
   publicCoverFrame,
 } from '@/pure';
-import { COMMENT_COLUMNS, IMAGE_JOIN, optionalViewer, shapeComment, type CommentRow } from '@/routes/comments';
+import { COMMENT_COLUMNS, IMAGE_JOIN, REPLY_AUTHOR_VISIBLE, optionalViewer, shapeComment, type CommentRow } from '@/routes/comments';
 import { edgePage } from '@/routes/follows';
 
 /**
@@ -518,15 +518,17 @@ profiles.get('/profiles/:handle/comments', async (c) => {
               WHERE r.parent_id = c.id AND r.deleted_at IS NULL AND r.hidden_at IS NULL
                 AND NOT EXISTS (SELECT 1 FROM blocks rb
                                 WHERE (rb.blocker_id = ? AND rb.blocked_id = r.author_id)
-                                   OR (rb.blocker_id = r.author_id AND rb.blocked_id = ?))) AS reply_count
+                                   OR (rb.blocker_id = r.author_id AND rb.blocked_id = ?))
+                AND ${REPLY_AUTHOR_VISIBLE}) AS reply_count
      FROM comments c JOIN profiles p ON p.id = c.author_id ${IMAGE_JOIN}
      WHERE ${where.join(' AND ')}
      ORDER BY c.created_at DESC, c.id DESC
      LIMIT ?`,
   )
-    // `viewer` three times: once for `liked_by_me`, twice for the reply
-    // count's block test. The order matches the placeholders above.
-    .bind(viewer, viewer, viewer, ...binds, limit + 1)
+    // `viewer` five times: once for `liked_by_me`, twice for the reply
+    // count's block test, twice for its private-author test (2.4.1). The order
+    // matches the placeholders above.
+    .bind(viewer, viewer, viewer, viewer, viewer, ...binds, limit + 1)
     .all<CommentRow>();
 
   const rows = res.results ?? [];

@@ -182,6 +182,24 @@ const NOT_BLOCKED = `NOT EXISTS (SELECT 1 FROM blocks b
                   WHERE (b.blocker_id = ? AND b.blocked_id = c.author_id)
                      OR (b.blocker_id = c.author_id AND b.blocked_id = ?))`;
 
+/**
+ * A PRIVATE ACCOUNT'S COMMENTS ARE FOR ITS FOLLOWERS (2.4.1). Private hid the
+ * profile but not what it wrote, so a private member's name and words still
+ * stood under every episode they commented on. Now the same people who may
+ * open the profile (`maySeeDetail`) see them: themselves and accepted
+ * followers. Binds: viewer, viewer. Over `p`, the author.
+ *
+ * Replies to a hidden comment go with it: the thread lists top-level comments,
+ * and a branch is opened from its parent.
+ */
+const AUTHOR_VISIBLE = `(p.is_private = 0 OR p.id = ?
+                  OR EXISTS (SELECT 1 FROM follows f
+                              WHERE f.follower_id = ? AND f.followee_id = p.id AND f.state = 'accepted'))`;
+/** The same, for a reply `r` counted under a comment. */
+export const REPLY_AUTHOR_VISIBLE = `EXISTS (SELECT 1 FROM profiles rp WHERE rp.id = r.author_id AND (rp.is_private = 0 OR rp.id = ?
+                  OR EXISTS (SELECT 1 FROM follows f
+                              WHERE f.follower_id = ? AND f.followee_id = rp.id AND f.state = 'accepted')))`;
+
 /** The reader's profile id, or `''`. Open route, so `requireAuth` is deliberately not mounted. */
 export async function optionalViewer(env: Env, header: string | undefined): Promise<string> {
   const match = /^Bearer (.+)$/.exec((header ?? '').trim());
@@ -421,7 +439,7 @@ comments.get('/comments', async (c) => {
     targetBinds.push(url.searchParams.get('source')!, key, season, episode);
   }
 
-  where.push(NOT_BLOCKED);
+  where.push(NOT_BLOCKED, AUTHOR_VISIBLE);
 
   if (cursor) {
     // A row value, not two ORed comparisons: (created_at, id) is a TOTAL order,
@@ -443,8 +461,9 @@ comments.get('/comments', async (c) => {
         WHERE r.parent_id = c.id AND r.deleted_at IS NULL AND r.hidden_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM blocks rb
                           WHERE (rb.blocker_id = ? AND rb.blocked_id = r.author_id)
-                             OR (rb.blocker_id = r.author_id AND rb.blocked_id = ?))) AS reply_count`;
-  const replyCountBinds = parentId ? [] : [me, me];
+                             OR (rb.blocker_id = r.author_id AND rb.blocked_id = ?))
+          AND ${REPLY_AUTHOR_VISIBLE}) AS reply_count`;
+  const replyCountBinds = parentId ? [] : [me, me, me, me];
 
   // limit + 1: the extra row is how `next_cursor` knows it is not the last page
   // without a second count.
@@ -457,7 +476,7 @@ comments.get('/comments', async (c) => {
      ORDER BY c.created_at DESC, c.id DESC
      LIMIT ?`,
   )
-    .bind(me, ...replyCountBinds, ...targetBinds, me, me, ...cursorBinds, limit + 1)
+    .bind(me, ...replyCountBinds, ...targetBinds, me, me, me, me, ...cursorBinds, limit + 1)
     .all<CommentRow>();
 
   const rows = res.results ?? [];
@@ -492,12 +511,13 @@ comments.get('/comments/:id', async (c) => {
               WHERE r.parent_id = c.id AND r.deleted_at IS NULL AND r.hidden_at IS NULL
                 AND NOT EXISTS (SELECT 1 FROM blocks rb
                                 WHERE (rb.blocker_id = ? AND rb.blocked_id = r.author_id)
-                                   OR (rb.blocker_id = r.author_id AND rb.blocked_id = ?))) AS reply_count
+                                   OR (rb.blocker_id = r.author_id AND rb.blocked_id = ?))
+                AND ${REPLY_AUTHOR_VISIBLE}) AS reply_count
      FROM comments c JOIN profiles p ON p.id = c.author_id ${IMAGE_JOIN}
      WHERE c.id = ? AND c.deleted_at IS NULL AND c.hidden_at IS NULL AND p.deleted_at IS NULL
-       AND ${NOT_BLOCKED}`,
+       AND ${NOT_BLOCKED} AND ${AUTHOR_VISIBLE}`,
   )
-    .bind(me, me, me, c.req.param('id'), me, me)
+    .bind(me, me, me, me, me, c.req.param('id'), me, me, me, me)
     .first<CommentRow>();
 
   if (!row) return fail(c, 404, 'not_found', 'No such comment.');
