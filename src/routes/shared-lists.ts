@@ -104,12 +104,14 @@ sharedLists.get('/shared-lists', requireAuth, async (c) => {
   const me = c.get('profileId');
   const rows = await c.env.DB.prepare(
     `SELECT l.id, l.name, l.kind, m.role,
-            -- A together row is drawn as its one show, so the show travels
-            -- with it; an ordinary list reads nothing extra here.
+            -- A together row is drawn as its show, so the show travels with
+            -- it; an ordinary list reads nothing extra here. The FIRST show
+            -- (2.4.1): a together of several keeps the one it started with,
+            -- which is what older phones file it under.
             CASE WHEN l.kind = 'together' THEN (
               SELECT json_object('target_source', i.target_source, 'target_key', i.target_key,
                                  'title', i.title, 'poster', i.poster)
-                FROM shared_list_items i WHERE i.list_id = l.id LIMIT 1
+                FROM shared_list_items i WHERE i.list_id = l.id ORDER BY i.created_at ASC, i.rowid ASC LIMIT 1
             ) END AS show,
             (SELECT COUNT(*) FROM shared_list_members x WHERE x.list_id = l.id) AS members,
             (SELECT COUNT(*) FROM shared_list_items i WHERE i.list_id = l.id) AS items,
