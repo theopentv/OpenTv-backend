@@ -91,13 +91,47 @@ describe('starting a together', () => {
     expect(index.json.lists.find((l: { id: string }) => l.id === res.json.id)).toMatchObject({ kind: 'list', show: null });
   });
 
-  it('holds exactly one show — adding or removing an item is refused', async () => {
+  it('a member adds a show and removes it again, but never the last one (2.4.1)', async () => {
+    const { env, raw, owner, friend } = await world();
+    raw.prepare("UPDATE profiles SET is_plus = 0 WHERE id = 'p_owner'").run();
+    const { id, invite_code, itemId } = await startTogether(env, owner);
+    await call(env, 'POST', '/v1/shared-lists/join', { token: friend, body: { invite_code } });
+    const add = await call(env, 'POST', `/v1/shared-lists/${id}/items`, { token: friend, body: { target_source: 'tvdb', target_key: '1', title: 'Lost' } });
+    expect(add.json).toEqual({ added: true });
+    const items = (await call(env, 'GET', `/v1/shared-lists/${id}`, { token: owner })).json.items as { id: string; target_key: string }[];
+    expect(items.map((i) => i.target_key).sort()).toEqual(['1', '121361']);
+    const lost = items.find((i) => i.target_key === '1')!.id;
+    expect((await call(env, 'DELETE', `/v1/shared-lists/${id}/items/${lost}`, { token: friend })).status).toBe(200);
+    expect((await call(env, 'DELETE', `/v1/shared-lists/${id}/items/${itemId}`, { token: owner })).status).toBe(403);
+  });
+
+  it('refuses a film in a together', async () => {
     const { env, owner } = await world();
-    const { id, itemId } = await startTogether(env, owner);
-    const add = await call(env, 'POST', `/v1/shared-lists/${id}/items`, { token: owner, body: { target_source: 'tvdb', target_key: '1' } });
-    expect(add.status).toBe(403);
-    const del = await call(env, 'DELETE', `/v1/shared-lists/${id}/items/${itemId}`, { token: owner });
-    expect(del.status).toBe(403);
+    const { id } = await startTogether(env, owner);
+    const add = await call(env, 'POST', `/v1/shared-lists/${id}/items`, { token: owner, body: { target_source: 'movie', target_key: 'Heat' } });
+    expect(add.status).toBe(400);
+  });
+
+  it('as many shows free as people in it; past that the OWNER needs Plus (2.4.1)', async () => {
+    const { env, raw, owner, friend } = await world();
+    raw.prepare("UPDATE profiles SET is_plus = 0 WHERE id = 'p_owner'").run();
+    const { id, invite_code } = await startTogether(env, owner);
+    const addShow = (token: string, key: string) =>
+      call(env, 'POST', `/v1/shared-lists/${id}/items`, { token, body: { target_source: 'tvdb', target_key: key } });
+    // Alone: the one show it started with is the free one.
+    expect((await addShow(owner, '1')).json.error.code).toBe('plus_required');
+    await call(env, 'POST', '/v1/shared-lists/join', { token: friend, body: { invite_code } });
+    expect((await addShow(friend, '1')).status).toBe(200);
+    expect((await addShow(friend, '2')).json.error.code).toBe('plus_required');
+    // The friend's own Plus does not count; the owner's does.
+    raw.prepare("UPDATE profiles SET is_plus = 1 WHERE id = 'p_friend'").run();
+    expect((await addShow(friend, '2')).status).toBe(403);
+    raw.prepare("UPDATE profiles SET is_plus = 1 WHERE id = 'p_owner'").run();
+    expect((await addShow(friend, '2')).status).toBe(200);
+    // A lapse locks nothing already in it, only adding more.
+    raw.prepare("UPDATE profiles SET is_plus = 0 WHERE id = 'p_owner'").run();
+    expect((await call(env, 'GET', `/v1/shared-lists/${id}`, { token: friend })).json.items).toHaveLength(3);
+    expect((await addShow(friend, '3')).status).toBe(403);
   });
 });
 
@@ -195,15 +229,42 @@ describe('a together ending', () => {
     expect(raw.prepare('SELECT member_id FROM shared_list_positions').all()).toEqual([{ member_id: 'p_owner' }]);
   });
 
-  it('the owner deleting it removes every position', async () => {
-    const { env, raw, owner, friend } = await world();
-    const { id, invite_code, itemId } = await startTogether(env, owner);
-    await call(env, 'POST', '/v1/shared-lists/join', { token: friend, body: { invite_code } });
+  it('the owner deleting it alone removes every position', async () => {
+    const { env, raw, owner } = await world();
+    const { id, itemId } = await startTogether(env, owner);
     await put(env, owner, id, itemId, { season: 1, episode: 1 });
-    await put(env, friend, id, itemId, { season: 1, episode: 2 });
     await call(env, 'DELETE', `/v1/shared-lists/${id}`, { token: owner });
     expect(raw.prepare('SELECT COUNT(*) AS n FROM shared_list_positions').get()).toEqual({ n: 0 });
-    expect((await put(env, friend, id, itemId, { season: 1, episode: 3 })).status).toBe(404);
+    expect((await put(env, owner, id, itemId, { season: 1, episode: 3 })).status).toBe(404);
+  });
+
+  it('the owner leaving while somebody is in it hands it on, progress kept (2.4.1)', async () => {
+    const { env, raw, t, owner, friend } = await world();
+    const { id, invite_code, itemId } = await startTogether(env, owner);
+    await call(env, 'POST', '/v1/shared-lists/join', { token: friend, body: { invite_code } });
+    await call(env, 'POST', '/v1/shared-lists/join', { token: await t('a'), body: { invite_code } });
+    await put(env, owner, id, itemId, { season: 1, episode: 1 });
+    await put(env, friend, id, itemId, { season: 1, episode: 2 });
+    const res = await call(env, 'DELETE', `/v1/shared-lists/${id}`, { token: owner });
+    // The longest-standing member, not whoever joined last.
+    expect(res.json).toEqual({ ok: true, handed_to: 'p_friend' });
+    expect(raw.prepare('SELECT member_id FROM shared_list_positions').all()).toEqual([{ member_id: 'p_friend' }]);
+    const detail = await call(env, 'GET', `/v1/shared-lists/${id}`, { token: friend });
+    expect(detail.json.is_owner).toBe(true);
+    expect(detail.json.invite_code).toEqual(expect.any(String));
+    expect(detail.json.members.map((m: { handle: string }) => m.handle)).toEqual(['friend', 'a']);
+    expect((await call(env, 'GET', '/v1/shared-lists', { token: owner })).json.lists).toEqual([]);
+  });
+
+  it('handing one on neither gives the starter a free one back nor spends the heir\'s', async () => {
+    const { env, friend, stranger } = await world();
+    const { id, invite_code } = await startTogether(env, friend);
+    await call(env, 'POST', '/v1/shared-lists/join', { token: stranger, body: { invite_code } });
+    await call(env, 'DELETE', `/v1/shared-lists/${id}`, { token: friend });
+    const again = await call(env, 'POST', '/v1/shared-lists', { token: friend, body: { kind: 'together', item: SHOW } });
+    expect(again.json.error.code).toBe('plus_required');
+    const heirs = await call(env, 'POST', '/v1/shared-lists', { token: stranger, body: { kind: 'together', item: SHOW } });
+    expect(heirs.status).toBe(200);
   });
 
   it('an account purged cascades its position away', async () => {

@@ -306,13 +306,23 @@ describe('renaming, rotating and leaving', () => {
     expect((await call(env, 'GET', '/v1/shared-lists', { token: owner })).json.lists).toHaveLength(1);
   });
 
-  it('removes it from everybody when the OWNER deletes', async () => {
+  it('removes it when the OWNER deletes it alone', async () => {
+    const { env, owner } = await world();
+    const { id } = await makeList(env, owner);
+    await call(env, 'DELETE', `/v1/shared-lists/${id}`, { token: owner });
+    expect((await call(env, 'GET', '/v1/shared-lists', { token: owner })).json.lists).toEqual([]);
+    expect((await call(env, 'GET', `/v1/shared-lists/${id}`, { token: owner })).status).toBe(404);
+  });
+
+  it('hands it to the friend when the OWNER leaves a list somebody is in (2.4.1)', async () => {
     const { env, owner, friend } = await world();
     const { id, invite_code } = await makeList(env, owner);
     await call(env, 'POST', '/v1/shared-lists/join', { token: friend, body: { invite_code } });
+    await call(env, 'POST', `/v1/shared-lists/${id}/items`, { token: friend, body: { target_source: 'movie', target_key: 'Heat' } });
     await call(env, 'DELETE', `/v1/shared-lists/${id}`, { token: owner });
-    expect((await call(env, 'GET', '/v1/shared-lists', { token: friend })).json.lists).toEqual([]);
-    expect((await call(env, 'GET', `/v1/shared-lists/${id}`, { token: friend })).status).toBe(404);
+    expect((await call(env, 'GET', '/v1/shared-lists', { token: owner })).json.lists).toEqual([]);
+    const kept = await call(env, 'GET', `/v1/shared-lists/${id}`, { token: friend });
+    expect(kept.json).toMatchObject({ is_owner: true, items: [{ target_key: 'Heat' }] });
   });
 });
 

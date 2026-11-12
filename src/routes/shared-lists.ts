@@ -31,15 +31,17 @@ const MAX_ITEMS = 500;
 const MAX_MEMBERS = 20;
 
 /**
- * WATCHING TOGETHER (2.0.0, design §2) — a shared list of exactly one show
- * (`kind = 'together'`) whose tick became a position: each member's furthest
- * episode marked watched, one (season, episode) cursor in
- * `shared_list_positions`, overwritten, never a history (§0).
+ * WATCHING TOGETHER (2.0.0, design §2) — a shared list of shows
+ * (`kind = 'together'`; one show each until 2.4.1, see POST items) whose tick
+ * became a position: each member's furthest episode marked watched, one
+ * (season, episode) cursor in `shared_list_positions`, overwritten, never a
+ * history (§0).
  *
  * PLUS, AND EXACTLY WHERE (D11). Only STARTING one needs Plus — `POST
  * /shared-lists` with `kind: 'together'`, past a free first (2.4.0; it was
- * every time before). Everything after that stays open at every tier, including for a creator
- * whose Plus has lapsed: join, both GETs, PUT/DELETE position, leave, delete,
+ * every time before) — and adding shows past the free number (2.4.1).
+ * Everything else stays open at every tier, including for a creator whose
+ * Plus has lapsed: join, both GETs, PUT/DELETE position, leave, delete,
  * rotate the invite. A lapse freezing a friend's progress strip would punish
  * the friend for somebody else's subscription.
  *
@@ -222,7 +224,8 @@ sharedLists.post('/shared-lists', requireAuth, async (c) => {
    * they still have it, so it is still their free one.
    */
   const used = await c.env.DB.prepare(
-    'SELECT COUNT(*) AS n FROM shared_lists WHERE owner_id = ? AND kind = ? AND (deleted_at IS NULL OR was_shared = 1)',
+    // created_by, not owner_id (2.4.1): a list handed on stays the starter's free one.
+    'SELECT COUNT(*) AS n FROM shared_lists WHERE created_by = ? AND kind = ? AND (deleted_at IS NULL OR was_shared = 1)',
   )
     .bind(me, kind)
     .first<{ n: number }>();
@@ -247,8 +250,8 @@ sharedLists.post('/shared-lists', requireAuth, async (c) => {
   const now = new Date().toISOString();
   await c.env.DB.batch([
     c.env.DB.prepare(
-      'INSERT INTO shared_lists (id, owner_id, name, invite_code, created_at, kind) VALUES (?, ?, ?, ?, ?, ?)',
-    ).bind(id, me, name, code, now, kind),
+      'INSERT INTO shared_lists (id, owner_id, created_by, name, invite_code, created_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).bind(id, me, me, name, code, now, kind),
     // The owner is a MEMBER with role 'owner', so "who is in this list" is one
     // question with one answer everywhere it is asked.
     c.env.DB.prepare(
@@ -373,7 +376,7 @@ sharedLists.get('/shared-lists/:id', requireAuth, async (c) => {
               WHERE w.member_id = p.id AND i.list_id = ?) AS watched
        FROM shared_list_members m JOIN profiles p ON p.id = m.member_id
       WHERE m.list_id = ? AND p.deleted_at IS NULL
-      ORDER BY m.joined_at ASC`,
+      ORDER BY m.joined_at ASC, m.rowid ASC`,
   )
     .bind(id, id)
     .all<{
@@ -476,9 +479,6 @@ sharedLists.post('/shared-lists/:id/items', requireAuth, async (c) => {
   // published list with extra steps.
   const membership = await membershipOf(c.env.DB, id, me);
   if (!membership) return fail(c, 404, 'not_found', 'No such list.');
-  // A together holds exactly one show, from the batch that created it. Another
-  // show is another together.
-  if (membership.kind === 'together') return fail(c, 403, 'forbidden', 'A together holds one show.');
 
   let body: unknown;
   try {
@@ -497,6 +497,34 @@ sharedLists.post('/shared-lists/:id/items', requireAuth, async (c) => {
     .bind(id)
     .first<{ n: number }>();
   if ((count?.n ?? 0) >= MAX_ITEMS) return fail(c, 403, 'list_full', 'This list is full.');
+
+  /*
+   * A TOGETHER OF SEVERAL SHOWS (2.4.1). It was one show each, so a couple
+   * watching ten shows sent ten invites. Shows only: a film has no episode to
+   * hold a position on.
+   *
+   * AS MANY FREE SHOWS AS PEOPLE IN IT, up to the five a together holds: the
+   * same "one free together each" two people had before, gathered under one
+   * invite instead of spread across several. Past that, the OWNER's Plus, not
+   * the caller's: whoever adds, it is the owner's together. Already-added
+   * shows never lock when that Plus lapses (D11) — only adding more does.
+   */
+  if (membership.kind === 'together') {
+    if (source !== 'tvdb') return fail(c, 400, 'target_invalid', 'A together holds shows only.');
+    const row = await c.env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM shared_list_members m JOIN profiles p ON p.id = m.member_id AND p.deleted_at IS NULL
+                WHERE m.list_id = l.id) AS members,
+              o.is_plus, o.plus_until
+         FROM shared_lists l JOIN profiles o ON o.id = l.owner_id
+        WHERE l.id = ?`,
+    )
+      .bind(id)
+      .first<{ members: number; is_plus: number; plus_until: string | null }>();
+    const free = Math.min(row?.members ?? 1, MAX_TOGETHER_MEMBERS);
+    if ((count?.n ?? 0) >= free && !(row && plusOn(row, new Date().toISOString()))) {
+      return fail(c, 403, 'plus_required', 'More shows in this together need the owner to have OpenTV Plus.');
+    }
+  }
 
   /*
    * INSERT OR IGNORE against the (list, source, key) unique index. Two people
@@ -530,8 +558,13 @@ sharedLists.delete('/shared-lists/:id/items/:itemId', requireAuth, async (c) => 
   const id = c.req.param('id');
   const membership = await membershipOf(c.env.DB, id, me);
   if (!membership) return fail(c, 404, 'not_found', 'No such list.');
-  // Its one show IS the together; ending it is leave or delete, not this.
-  if (membership.kind === 'together') return fail(c, 403, 'forbidden', 'A together holds one show.');
+  // Its LAST show is the together itself; ending it is leave or delete, not this.
+  if (membership.kind === 'together') {
+    const left = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM shared_list_items WHERE list_id = ?')
+      .bind(id)
+      .first<{ n: number }>();
+    if ((left?.n ?? 0) <= 1) return fail(c, 403, 'forbidden', 'The last show is the together; leave or delete it instead.');
+  }
   const role = membership.role;
 
   /*
@@ -774,6 +807,36 @@ sharedLists.delete('/shared-lists/:id', requireAuth, async (c) => {
         WHERE item_id IN (SELECT id FROM shared_list_items WHERE list_id = ?)
           AND (? IS NULL OR member_id = ?)`,
     ).bind(id, who, who);
+  /*
+   * THE OWNER LEAVING WHILE OTHERS ARE IN IT HANDS IT ON (2.4.1). Deleting it
+   * took a together's progress, or a list two people had built, away from the
+   * people still using it because one of them was done. Now it passes to the
+   * longest-standing member and only the owner leaves; it is deleted only
+   * when nobody else is in it.
+   *
+   * The free-first cap counts `created_by` (0074), so a list handed on
+   * stays its starter's free one and costs the heir nothing.
+   */
+  const heir =
+    role === 'owner'
+      ? await c.env.DB.prepare(
+          `SELECT m.member_id AS id FROM shared_list_members m
+             JOIN profiles p ON p.id = m.member_id AND p.deleted_at IS NULL
+            WHERE m.list_id = ? AND m.member_id <> ?
+            ORDER BY m.joined_at ASC, m.rowid ASC LIMIT 1`,
+        )
+          .bind(id, me)
+          .first<{ id: string }>()
+      : null;
+  if (heir) {
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE shared_list_members SET role = 'owner' WHERE list_id = ? AND member_id = ?").bind(id, heir.id),
+      c.env.DB.prepare('UPDATE shared_lists SET owner_id = ? WHERE id = ?').bind(heir.id, id),
+      c.env.DB.prepare('DELETE FROM shared_list_members WHERE list_id = ? AND member_id = ?').bind(id, me),
+      dropPositions(me),
+    ]);
+    return c.json({ ok: true, handed_to: heir.id });
+  }
   if (role === 'owner') {
     await c.env.DB.batch([
       c.env.DB.prepare('UPDATE shared_lists SET deleted_at = ? WHERE id = ?').bind(new Date().toISOString(), id),

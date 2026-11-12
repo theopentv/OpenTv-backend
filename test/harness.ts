@@ -90,6 +90,7 @@ const MIGRATION_FILES = [
   '../migrations/0071_mcp_codes.sql',
   '../migrations/0072_commsuni_held.sql',
   '../migrations/0073_240.sql',
+  '../migrations/0074_241.sql',
 ];
 
 export const MIGRATIONS = MIGRATION_FILES.map((p) =>
