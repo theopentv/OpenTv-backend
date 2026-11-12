@@ -123,6 +123,8 @@ describe('starting a together', () => {
     await call(env, 'POST', '/v1/shared-lists/join', { token: friend, body: { invite_code } });
     expect((await addShow(friend, '1')).status).toBe(200);
     expect((await addShow(friend, '2')).json.error.code).toBe('plus_required');
+    // A show already in it is "not added", never a paywall.
+    expect((await addShow(friend, '1')).json).toEqual({ added: false });
     // The friend's own Plus does not count; the owner's does.
     raw.prepare("UPDATE profiles SET is_plus = 1 WHERE id = 'p_friend'").run();
     expect((await addShow(friend, '2')).status).toBe(403);

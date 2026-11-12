@@ -513,6 +513,13 @@ sharedLists.post('/shared-lists/:id/items', requireAuth, async (c) => {
    */
   if (membership.kind === 'together') {
     if (source !== 'tvdb') return fail(c, 400, 'target_invalid', 'A together holds shows only.');
+    // Already in it: the same "not added" a list answers, not a paywall.
+    const dup = await c.env.DB.prepare(
+      "SELECT 1 AS ok FROM shared_list_items WHERE list_id = ? AND target_source = 'tvdb' AND target_key = ?",
+    )
+      .bind(id, key)
+      .first<{ ok: number }>();
+    if (dup) return c.json({ added: false });
     const row = await c.env.DB.prepare(
       `SELECT (SELECT COUNT(*) FROM shared_list_members m JOIN profiles p ON p.id = m.member_id AND p.deleted_at IS NULL
                 WHERE m.list_id = l.id) AS members,
