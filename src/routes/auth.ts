@@ -394,6 +394,8 @@ auth.get('/me', async (c) => {
     // switch for news and offers (null: never answered).
     free_month_counted: (row as { free_month_counted_at?: string | null }).free_month_counted_at != null,
     offers_push: (row as { offers_push?: number | null }).offers_push ?? null,
+    // So the phone can correct it: a broadcast goes out in this language.
+    offers_lang: (row as { offers_lang?: string | null }).offers_lang ?? null,
     // THE DATABASE'S ANSWER, not the token's. `requireVerified` reads the scope
     // baked into the session, which cannot change after it is issued — so an
     // account confirmed (or un-confirmed) since sign-in would otherwise never

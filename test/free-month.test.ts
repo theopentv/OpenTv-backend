@@ -318,7 +318,7 @@ describe('Black Friday 2026: the window', () => {
     insertProfile(raw, 'p_off', 'off');
     expect((await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_off') })).json.reason).toBe('closed');
     await env.CACHE.put(FREE_MONTH_OPEN_KEY, '1');
-    at('2027-01-01T13:00:00.000Z');
+    at('2027-01-01T00:00:00.000Z');
     insertProfile(raw, 'p_jan', 'jan');
     expect((await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_jan') })).json.reason).toBe('closed');
   });
@@ -341,6 +341,10 @@ describe('Black Friday 2026: the window', () => {
     expect(until(raw)).toBe(FREE_MONTH_ENDS);
     expect(until(raw, 'p_no')).toBeNull();
     expect(await grantCountedIn(env)).toEqual({ granted: 0, tried: 0 });
+    // A yes from an older campaign is not this one's.
+    insertProfile(raw, 'p_old', 'old');
+    raw.prepare("UPDATE profiles SET free_month_counted_at = '2026-10-01T00:00:00.000Z' WHERE id = 'p_old'").run();
+    expect(await grantCountedIn(env)).toEqual({ granted: 0, tried: 0 });
   });
 });
 
@@ -353,6 +357,9 @@ describe('PUT /v1/me/offers', () => {
     expect((await call(env, 'GET', '/v1/me', { token })).json.offers_push).toBe(1);
     expect((raw.prepare('SELECT offers_lang FROM profiles WHERE id = ?').get('p_me') as { offers_lang: string }).offers_lang).toBe('ar');
     expect((await call(env, 'PUT', '/v1/me/offers', { token, body: { on: 'yes' } })).status).toBe(400);
+    // The language alone, keeping the answer.
+    await call(env, 'PUT', '/v1/me/offers', { token, body: { lang: 'tr' } });
+    expect((await call(env, 'GET', '/v1/me', { token })).json).toMatchObject({ offers_push: 1, offers_lang: 'tr' });
   });
 });
 

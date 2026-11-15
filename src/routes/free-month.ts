@@ -68,6 +68,10 @@ export async function freeMonthOpen(env: Env): Promise<boolean> {
  * shows the 31st or the 2nd.
  */
 export const FREE_MONTH_ENDS = '2027-01-01T12:00:00.000Z';
+/** No claim from the first moment of 1 January (UTC), switch or not. */
+export const CLAIM_UNTIL = Date.parse('2027-01-01T00:00:00.000Z');
+/** A "Count me in" from before this campaign belongs to an older one. */
+export const COUNT_IN_SINCE = '2026-11-01';
 
 /**
  * The end of the free month: 1 January, or thirty days after it is taken,
@@ -128,7 +132,7 @@ export async function grantFreeMonth(env: Env, me: string, nowMs = Date.now()): 
   // Before anything else, and without spending the claim: switched back on,
   // the same person may still take their month.
   if (!(await freeMonthOpen(env))) return { granted: false, reason: 'closed' };
-  if (nowMs >= Date.parse(FREE_MONTH_ENDS)) return { granted: false, reason: 'closed' };
+  if (nowMs >= CLAIM_UNTIL) return { granted: false, reason: 'closed' };
   if (row.free_month_campaign === FREE_MONTH_CAMPAIGN) return { granted: false, reason: 'claimed' };
   const paying = row.is_plus === 1;
 
@@ -220,11 +224,14 @@ freeMonth.post('/me/free-month/count-in', requireAuth, async (c) => {
  */
 freeMonth.put('/me/offers', requireAuth, async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { on?: unknown; lang?: unknown };
-  if (typeof body.on !== 'boolean') return fail(c, 400, 'invalid_body', 'on must be true or false');
-  await c.env.DB.prepare('UPDATE profiles SET offers_push = ?, offers_lang = COALESCE(?, offers_lang) WHERE id = ?')
-    .bind(body.on ? 1 : 0, offerLang(body.lang), c.get('profileId'))
+  // `on` may be left out to correct only the language (the phone does that on launch).
+  if (body.on !== undefined && typeof body.on !== 'boolean') return fail(c, 400, 'invalid_body', 'on must be true or false');
+  const lang = offerLang(body.lang);
+  if (body.on === undefined && !lang) return fail(c, 400, 'invalid_body', 'on or lang is needed');
+  await c.env.DB.prepare('UPDATE profiles SET offers_push = COALESCE(?, offers_push), offers_lang = COALESCE(?, offers_lang) WHERE id = ?')
+    .bind(body.on === undefined ? null : body.on ? 1 : 0, lang, c.get('profileId'))
     .run();
-  return c.json({ on: body.on }, 200, { 'Cache-Control': 'no-store' });
+  return c.json({ on: body.on ?? null }, 200, { 'Cache-Control': 'no-store' });
 });
 
 /**
@@ -237,19 +244,20 @@ export async function grantCountedIn(env: Env, limit = 200): Promise<{ granted: 
   if (!(await freeMonthOpen(env))) return { granted: 0, tried: 0 };
   const rows = await env.DB.prepare(
     `SELECT id FROM profiles
-      WHERE free_month_counted_at IS NOT NULL AND deleted_at IS NULL
+      WHERE free_month_counted_at >= ? AND deleted_at IS NULL
         AND (free_month_campaign IS NULL OR free_month_campaign <> ?)
         AND (free_month_tried IS NULL OR free_month_tried < ?)
       LIMIT ?`,
   )
-    .bind(FREE_MONTH_CAMPAIGN, new Date().toISOString().slice(0, 10), limit)
+    .bind(COUNT_IN_SINCE, FREE_MONTH_CAMPAIGN, new Date().toISOString().slice(0, 10), limit)
     .all<{ id: string }>();
   let granted = 0;
   const today = new Date().toISOString().slice(0, 10);
   for (const r of rows.results ?? []) {
-    await env.DB.prepare('UPDATE profiles SET free_month_tried = ? WHERE id = ?').bind(today, r.id).run();
     const res = await grantFreeMonth(env, r.id);
     if (res.granted) granted++;
+    // Only a refusal waits for tomorrow; a run cut short simply picks up where it stopped.
+    else await env.DB.prepare('UPDATE profiles SET free_month_tried = ? WHERE id = ?').bind(today, r.id).run();
   }
   return { granted, tried: rows.results?.length ?? 0 };
 }

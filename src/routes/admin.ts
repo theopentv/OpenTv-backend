@@ -439,7 +439,12 @@ admin.post('/admin/free-month/open', async (c) => {
   if (body.open) {
     await c.env.CACHE.put(FREE_MONTH_OPEN_KEY, '1');
     // Everybody who said "Count me in" gets the month now, not at their next launch.
-    c.executionCtx.waitUntil(grantCountedIn(c.env).then(() => undefined).catch(() => {}));
+    // A few rounds, so a long list is not left to tomorrow's job.
+    c.executionCtx.waitUntil(
+      (async () => {
+        for (let i = 0; i < 5; i++) if ((await grantCountedIn(c.env)).tried === 0) break;
+      })().catch(() => {}),
+    );
   } else await c.env.CACHE.delete(FREE_MONTH_OPEN_KEY);
   return c.json({ open: body.open }, 200, { 'Cache-Control': 'no-store' });
 });
@@ -486,7 +491,7 @@ admin.post('/admin/broadcast', async (c) => {
   let accepted = 0;
   const errors: string[] = [];
   for (const [lang, tokens] of Object.entries(byLang)) {
-    const r = await sendBroadcastPush(c.env, tokens, BROADCAST_TEXT[which][lang]!, '/profile');
+    const r = await sendBroadcastPush(c.env, tokens, BROADCAST_TEXT[which][lang]!, '/paywall');
     accepted += r.accepted;
     errors.push(...r.errors);
   }
