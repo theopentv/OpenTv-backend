@@ -435,6 +435,23 @@ describe('the index carries refs and my own opt-in (2.4.4)', () => {
     ]);
   });
 
+  it('reads each list\'s items once (D1 rows): items is refs.length, refs reads only three columns', async () => {
+    const { env, owner } = await world();
+    const { id } = await makeList(env, owner);
+    for (const k of ['1', '2', '3']) {
+      await call(env, 'POST', `/v1/shared-lists/${id}/items`, { token: owner, body: { target_source: 'tvdb', target_key: k } });
+    }
+    const seen: string[] = [];
+    const db = env.DB;
+    const spy = { ...db, prepare: (sql: string) => (seen.push(sql), db.prepare(sql)) } as D1Database;
+    const row = (await call({ ...env, DB: spy }, 'GET', '/v1/shared-lists', { token: owner })).json.lists[0];
+    expect(row.items).toBe(3);
+    expect(row.refs).toHaveLength(3);
+    const sql = seen.find((q) => q.includes('AS refs'))!;
+    expect(sql).not.toMatch(/COUNT\(\*\) FROM shared_list_items/);
+    expect(sql).not.toMatch(/SELECT \* FROM shared_list_items/);
+  });
+
   it('tracking is the caller\'s own: null fresh, true once on, never another member\'s', async () => {
     const { env, owner, friend } = await world();
     const { id, invite_code } = await makeList(env, owner);

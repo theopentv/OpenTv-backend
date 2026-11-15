@@ -118,7 +118,6 @@ sharedLists.get('/shared-lists', requireAuth, async (c) => {
                 FROM shared_list_items i WHERE i.list_id = l.id ORDER BY i.created_at ASC, i.rowid ASC LIMIT 1
             ) END AS show,
             (SELECT COUNT(*) FROM shared_list_members x WHERE x.list_id = l.id) AS members,
-            (SELECT COUNT(*) FROM shared_list_items i WHERE i.list_id = l.id) AS items,
             (SELECT MAX(i.created_at) FROM shared_list_items i WHERE i.list_id = l.id) AS last_activity,
             /*
              * ENOUGH ARTWORK TO DRAW THE CARD, and no more.
@@ -141,10 +140,13 @@ sharedLists.get('/shared-lists', requireAuth, async (c) => {
             /*
              * EVERY ITEM'S IDENTITY, oldest first (2.4.4): a phone tracks every
              * show of every list it opted in to, and finds the lists holding a
-             * title, from this one read instead of a detail per list.
+             * title, from this one read instead of a detail per list. It is
+             * also the item count (items = its length), so the items are
+             * read once per list, not twice.
              */
             (SELECT json_group_array(json_object('id', i.id, 'source', i.target_source, 'key', i.target_key))
-               FROM (SELECT * FROM shared_list_items i WHERE i.list_id = l.id ORDER BY i.created_at ASC, i.rowid ASC) i
+               FROM (SELECT i.id, i.target_source, i.target_key FROM shared_list_items i
+                      WHERE i.list_id = l.id ORDER BY i.created_at ASC, i.rowid ASC) i
             ) AS refs
        FROM shared_list_members m
        JOIN shared_lists l ON l.id = m.list_id
@@ -160,24 +162,27 @@ sharedLists.get('/shared-lists', requireAuth, async (c) => {
       role: string;
       tracking: number | null;
       members: number;
-      items: number;
       last_activity: string | null;
       posters: string | null;
       refs: string | null;
     }>();
 
   return c.json({
-    lists: (rows.results ?? []).map((r) => ({
-      ...r,
-      is_owner: r.role === 'owner',
-      show: r.show ? (JSON.parse(r.show) as TogetherShow) : null,
-      // Split here rather than on the phone: GROUP_CONCAT is a transport
-      // detail, and an array is what every caller wants.
-      posters: (r.posters ?? '').split('\n').filter(Boolean),
-      refs: JSON.parse(r.refs ?? '[]') as { id: string; source: 'tvdb' | 'tmdb' | 'title' | 'movie'; key: string }[],
-      // MY OWN "Show which episode I'm on" here (null = never asked) — `m` is my row.
-      tracking: r.tracking == null ? null : r.tracking === 1,
-    })),
+    lists: (rows.results ?? []).map(({ refs: rawRefs, ...r }) => {
+      const refs = JSON.parse(rawRefs ?? '[]') as { id: string; source: 'tvdb' | 'tmdb' | 'title' | 'movie'; key: string }[];
+      return {
+        ...r,
+        items: refs.length,
+        is_owner: r.role === 'owner',
+        show: r.show ? (JSON.parse(r.show) as TogetherShow) : null,
+        // Split here rather than on the phone: GROUP_CONCAT is a transport
+        // detail, and an array is what every caller wants.
+        posters: (r.posters ?? '').split('\n').filter(Boolean),
+        refs,
+        // MY OWN "Show which episode I'm on" here (null = never asked) — `m` is my row.
+        tracking: r.tracking == null ? null : r.tracking === 1,
+      };
+    }),
   });
 });
 
