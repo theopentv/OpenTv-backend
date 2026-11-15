@@ -1664,7 +1664,7 @@ let fm = null;
 async function loadFreeMonth() {
   const res = await fetch('/v1/admin/free-month', { credentials: 'same-origin' });
   fm = res.ok ? await res.json() : null;
-  $('fmopen').textContent = fm == null ? 'Free month: …' : fm.open ? 'Free month: on' : 'Free month: OFF';
+  $('fmopen').textContent = fm == null ? 'Free month: …' : fm.open ? 'Free month: on' : fm.ended ? 'Free month: ENDED' : 'Free month: not started';
   if (!fm) return;
   cards($('fmcards'), [
     ['Said "Count me in"', fm.counted],
@@ -1682,7 +1682,7 @@ $('fmopen').addEventListener('click', async () => {
   const next = !fm.open;
   if (!confirm(next
     ? 'Turn the free month on? Everybody who said yes gets Plus until 1 January now, and the app lets people take it.'
-    : 'Turn the free month off? Phones stop offering it at their next launch and the server refuses every claim. Months already given keep running.')) return;
+    : 'End the free month? The card disappears from every signed-in phone at its next launch, the server refuses every claim, and anybody who said yes but has not got it yet will not. Months already given keep running.')) return;
   await fetch('/v1/admin/free-month/open', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

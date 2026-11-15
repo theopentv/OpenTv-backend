@@ -56,6 +56,18 @@ export const FREE_MONTH_CAMPAIGN = 'christmas-2026';
  */
 export const FREE_MONTH_OPEN_KEY = 'free-month:open';
 
+/**
+ * ENDED, not merely off (15 Nov): set when the dashboard turns the month off,
+ * cleared when it is turned on. Off-before-it-started and off-because-it-is-
+ * over looked the same to a phone, so a card could go on saying "You're in" or
+ * "Count me in" after the owner had ended it. A fresh deploy is neither.
+ */
+export const FREE_MONTH_ENDED_KEY = 'free-month:ended';
+
+export async function freeMonthEnded(env: Env): Promise<boolean> {
+  return (await env.CACHE.get(FREE_MONTH_ENDED_KEY)) === '1';
+}
+
 export async function freeMonthOpen(env: Env): Promise<boolean> {
   return (await env.CACHE.get(FREE_MONTH_OPEN_KEY)) === '1';
 }

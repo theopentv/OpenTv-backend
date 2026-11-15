@@ -5,7 +5,7 @@ import { Hono } from 'hono';
 import type { App, Env } from '@/env';
 import { fail } from '@/http';
 import { COMMSUNI_OFF_KEY, shareComment } from '@/routes/commsuni';
-import { FREE_MONTH_CAMPAIGN, FREE_MONTH_OPEN_KEY, freeMonthOpen, grantCountedIn } from '@/routes/free-month';
+import { FREE_MONTH_CAMPAIGN, FREE_MONTH_ENDED_KEY, FREE_MONTH_OPEN_KEY, freeMonthEnded, freeMonthOpen, grantCountedIn } from '@/routes/free-month';
 import { BROADCASTS, BROADCAST_TEXT, OFFERS_ALLOWED_SQL, type Broadcast } from '@/broadcasts';
 import { sendBroadcastPush } from '@/push';
 import {
@@ -418,6 +418,7 @@ admin.get('/admin/free-month', async (c) => {
   return c.json(
     {
       open: await freeMonthOpen(c.env),
+      ended: await freeMonthEnded(c.env),
       claimed: t.claimed ?? 0,
       paying: t.paying ?? 0,
       counted: t.counted ?? 0,
@@ -438,6 +439,7 @@ admin.post('/admin/free-month/open', async (c) => {
   if (typeof body.open !== 'boolean') return fail(c, 400, 'invalid_body', 'open must be true or false');
   if (body.open) {
     await c.env.CACHE.put(FREE_MONTH_OPEN_KEY, '1');
+    await c.env.CACHE.delete(FREE_MONTH_ENDED_KEY);
     // Everybody who said "Count me in" gets the month now, not at their next launch.
     // A few rounds, so a long list is not left to tomorrow's job.
     c.executionCtx.waitUntil(
@@ -445,7 +447,10 @@ admin.post('/admin/free-month/open', async (c) => {
         for (let i = 0; i < 5; i++) if ((await grantCountedIn(c.env)).tried === 0) break;
       })().catch(() => {}),
     );
-  } else await c.env.CACHE.delete(FREE_MONTH_OPEN_KEY);
+  } else {
+    await c.env.CACHE.delete(FREE_MONTH_OPEN_KEY);
+    await c.env.CACHE.put(FREE_MONTH_ENDED_KEY, '1');
+  }
   return c.json({ open: body.open }, 200, { 'Cache-Control': 'no-store' });
 });
 

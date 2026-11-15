@@ -252,13 +252,19 @@ const fmRow = (raw: ReturnType<typeof freshDatabase>['raw'], id: string) =>
 describe('dashboard: the free month switch', () => {
   it('is off on a fresh deploy, turns on and off, and needs the admin cookie', async () => {
     const { env, as } = await adminEnv();
-    expect((await as('GET', '/v1/admin/free-month')).json.open).toBe(false);
+    expect((await as('GET', '/v1/admin/free-month')).json).toMatchObject({ open: false, ended: false });
     expect((await call(env, 'POST', '/v1/admin/free-month/open', { body: { open: true } })).status).toBe(401);
     expect((await as('POST', '/v1/admin/free-month/open', { open: 'yes' })).status).toBe(400);
     expect((await as('POST', '/v1/admin/free-month/open', { open: true })).json).toEqual({ open: true });
     expect((await as('GET', '/v1/admin/free-month')).json.open).toBe(true);
     await as('POST', '/v1/admin/free-month/open', { open: false });
     expect(await env.CACHE.get(FREE_MONTH_OPEN_KEY)).toBeNull();
+    // Off after it ran is ENDED, and the phone hears it; on again clears it.
+    expect((await as('GET', '/v1/admin/free-month')).json.ended).toBe(true);
+    const token = await tokenFor(env, 'p_me');
+    expect((await call(env, 'GET', '/v1/me', { token })).json.free_month_ended).toBe(true);
+    await as('POST', '/v1/admin/free-month/open', { open: true });
+    expect((await call(env, 'GET', '/v1/me', { token })).json.free_month_ended).toBe(false);
   });
 });
 

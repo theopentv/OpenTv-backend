@@ -21,7 +21,7 @@ import { overBudget, SESSION_BUDGET } from '@/rate-limit';
 import { RENEW_AFTER_SECONDS, sign } from '@/session';
 import { refreshCommsuniProfile } from '@/routes/commsuni';
 import { deleteAllBackups } from '@/routes/backup';
-import { FREE_MONTH_CAMPAIGN, freeMonthOpen } from '@/routes/free-month';
+import { FREE_MONTH_CAMPAIGN, freeMonthEnded, freeMonthOpen } from '@/routes/free-month';
 
 /**
  * Sign-in, the session, the handle flow, and account deletion.
@@ -387,6 +387,8 @@ auth.get('/me', async (c) => {
     // dashboard's switch — and whether this account has had its month, so a
     // signed-in phone stops showing the invitation. Older apps ignore both.
     free_month_open: await freeMonthOpen(c.env),
+    // 2.4.3: turned off after it ran. The card goes away everywhere.
+    free_month_ended: await freeMonthEnded(c.env),
     // THIS CAMPAIGN'S, so a month from an earlier window leaves the card up.
     free_month_at: row.free_month_campaign === FREE_MONTH_CAMPAIGN ? (row.free_month_at ?? null) : null,
     // 2.4.3: whether the server holds this account's "Count me in", so a phone
