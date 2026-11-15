@@ -14,14 +14,15 @@ UPDATE shared_list_members SET tracking = 1
 -- the screens drew its first show's title, " +N" for the rest. New phones draw the
 -- name, so it becomes what people saw. Guarded on the old default (the title, cut
 -- to 60 by POST /shared-lists), so a renamed one is left alone and a second run
--- changes nothing. `kind` is NOT changed: 2.4.2/2.4.3 phones still draw these as
+-- changes nothing. Cut to 60 (MAX_NAME) so PATCH never refuses a name the owner
+-- did not change. `kind` is NOT changed: 2.4.2/2.4.3 phones still draw these as
 -- togethers (see routes/shared-lists.ts).
 UPDATE shared_lists
-   SET name = (SELECT i.title FROM shared_list_items i WHERE i.list_id = shared_lists.id
-                ORDER BY i.created_at ASC, i.rowid ASC LIMIT 1)
+   SET name = substr((SELECT i.title FROM shared_list_items i WHERE i.list_id = shared_lists.id
+                       ORDER BY i.created_at ASC, i.rowid ASC LIMIT 1)
             || CASE WHEN (SELECT COUNT(*) FROM shared_list_items i WHERE i.list_id = shared_lists.id) > 1
                     THEN ' +' || ((SELECT COUNT(*) FROM shared_list_items i WHERE i.list_id = shared_lists.id) - 1)
-                    ELSE '' END
+                    ELSE '' END, 1, 60)
  WHERE kind = 'together'
    AND deleted_at IS NULL
    AND (SELECT i.title FROM shared_list_items i WHERE i.list_id = shared_lists.id

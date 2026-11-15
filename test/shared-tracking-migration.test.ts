@@ -68,6 +68,10 @@ describe('0076_shared_tracking', () => {
     const long = 'A'.repeat(70);
     list(raw, 'long', 'together', long.slice(0, 60));
     item(raw, 'long', 1, long);
+    const near = 'B'.repeat(58);
+    list(raw, 'near', 'together', near);
+    item(raw, 'near', 1, near);
+    item(raw, 'near', 2, 'Andor');
     list(raw, 'plain', 'list', 'Severance');
     item(raw, 'plain', 1, 'Severance');
     item(raw, 'plain', 2, 'Heat', 'movie');
@@ -75,17 +79,19 @@ describe('0076_shared_tracking', () => {
     item(raw, 'gone', 1, 'Severance');
     item(raw, 'gone', 2, 'Andor');
     raw.exec(FILE);
-    return { raw, long };
+    return { raw, long, near };
   }
 
   it('writes the name people saw, and leaves everything else alone', () => {
-    const { raw, long } = seeded();
+    const { raw, long, near } = seeded();
     expect(names(raw)).toEqual({
       one: 'Severance',
       two: 'Severance +1',
       three: 'Severance +2',
       renamed: 'Our couch',
-      long,
+      // Never past MAX_NAME, so PATCH never refuses a name the owner did not change.
+      long: long.slice(0, 60),
+      near: `${near} +1`.slice(0, 60),
       plain: 'Severance',
       gone: 'Severance',
     });
@@ -113,6 +119,6 @@ describe('0076_shared_tracking', () => {
 
   it('does not touch kind', () => {
     const { raw } = seeded();
-    expect(raw.prepare("SELECT COUNT(*) AS n FROM shared_lists WHERE kind = 'together'").get()).toEqual({ n: 6 });
+    expect(raw.prepare("SELECT COUNT(*) AS n FROM shared_lists WHERE kind = 'together'").get()).toEqual({ n: 7 });
   });
 });
