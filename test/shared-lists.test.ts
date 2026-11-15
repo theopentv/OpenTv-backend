@@ -416,3 +416,36 @@ describe('how many people (2.4.4: 5, or 20 with the owner\'s Plus)', () => {
     expect((await call(env, 'POST', '/v1/shared-lists', { token: owner, body: { name: 'Two' } })).json.error.code).toBe('plus_required');
   });
 });
+
+describe('the index carries refs and my own opt-in (2.4.4)', () => {
+  it('lists every item oldest first as {id, source, key}; an empty list sends []', async () => {
+    const { env, owner } = await world();
+    const { id } = await makeList(env, owner);
+    let row = (await call(env, 'GET', '/v1/shared-lists', { token: owner })).json.lists[0];
+    expect(row.refs).toEqual([]);
+    const film = 'Amélie\'s "Fabuleux" Destin 🎬';
+    await call(env, 'POST', `/v1/shared-lists/${id}/items`, { token: owner, body: { target_source: 'tvdb', target_key: '121361' } });
+    await call(env, 'POST', `/v1/shared-lists/${id}/items`, { token: owner, body: { target_source: 'movie', target_key: film } });
+    const items = (await call(env, 'GET', `/v1/shared-lists/${id}`, { token: owner })).json.items as { id: string; target_key: string }[];
+    const idOf = (k: string) => items.find((i) => i.target_key === k)!.id;
+    row = (await call(env, 'GET', '/v1/shared-lists', { token: owner })).json.lists[0];
+    expect(row.refs).toEqual([
+      { id: idOf('121361'), source: 'tvdb', key: '121361' },
+      { id: idOf(film), source: 'movie', key: film },
+    ]);
+  });
+
+  it('tracking is the caller\'s own: null fresh, true once on, never another member\'s', async () => {
+    const { env, owner, friend } = await world();
+    const { id, invite_code } = await makeList(env, owner);
+    await call(env, 'POST', '/v1/shared-lists/join', { token: friend, body: { invite_code } });
+    const mine = async (token: string) => (await call(env, 'GET', '/v1/shared-lists', { token })).json.lists[0].tracking;
+    expect(await mine(owner)).toBeNull();
+    await call(env, 'PUT', `/v1/shared-lists/${id}/tracking`, { token: owner, body: { on: true } });
+    expect(await mine(owner)).toBe(true);
+    expect(await mine(friend)).toBeNull();
+    await call(env, 'PUT', `/v1/shared-lists/${id}/tracking`, { token: friend, body: { on: false } });
+    expect(await mine(friend)).toBe(false);
+    expect(await mine(owner)).toBe(true);
+  });
+});

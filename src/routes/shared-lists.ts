@@ -107,7 +107,7 @@ async function membershipOf(
 sharedLists.get('/shared-lists', requireAuth, async (c) => {
   const me = c.get('profileId');
   const rows = await c.env.DB.prepare(
-    `SELECT l.id, l.name, l.kind, m.role,
+    `SELECT l.id, l.name, l.kind, m.role, m.tracking,
             -- A together row is drawn as its show, so the show travels with
             -- it; an ordinary list reads nothing extra here. The FIRST show
             -- (2.4.1): a together of several keeps the one it started with,
@@ -137,7 +137,15 @@ sharedLists.get('/shared-lists', requireAuth, async (c) => {
                SELECT i.poster AS p FROM shared_list_items i
                 WHERE i.list_id = l.id AND i.poster IS NOT NULL AND i.poster <> ''
                 ORDER BY i.created_at DESC LIMIT 4
-             )) AS posters
+             )) AS posters,
+            /*
+             * EVERY ITEM'S IDENTITY, oldest first (2.4.4): a phone tracks every
+             * show of every list it opted in to, and finds the lists holding a
+             * title, from this one read instead of a detail per list.
+             */
+            (SELECT json_group_array(json_object('id', i.id, 'source', i.target_source, 'key', i.target_key))
+               FROM (SELECT * FROM shared_list_items i WHERE i.list_id = l.id ORDER BY i.created_at ASC, i.rowid ASC) i
+            ) AS refs
        FROM shared_list_members m
        JOIN shared_lists l ON l.id = m.list_id
       WHERE m.member_id = ? AND l.deleted_at IS NULL
@@ -150,10 +158,12 @@ sharedLists.get('/shared-lists', requireAuth, async (c) => {
       kind: Kind;
       show: string | null;
       role: string;
+      tracking: number | null;
       members: number;
       items: number;
       last_activity: string | null;
       posters: string | null;
+      refs: string | null;
     }>();
 
   return c.json({
@@ -164,6 +174,9 @@ sharedLists.get('/shared-lists', requireAuth, async (c) => {
       // Split here rather than on the phone: GROUP_CONCAT is a transport
       // detail, and an array is what every caller wants.
       posters: (r.posters ?? '').split('\n').filter(Boolean),
+      refs: JSON.parse(r.refs ?? '[]') as { id: string; source: 'tvdb' | 'tmdb' | 'title' | 'movie'; key: string }[],
+      // MY OWN "Show which episode I'm on" here (null = never asked) — `m` is my row.
+      tracking: r.tracking == null ? null : r.tracking === 1,
     })),
   });
 });
