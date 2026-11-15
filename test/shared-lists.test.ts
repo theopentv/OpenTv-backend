@@ -360,3 +360,59 @@ describe('the artwork a shelf needs', () => {
     expect(mine.json.lists[0].posters).toEqual([]);
   });
 });
+
+describe('how many people (2.4.4: 5, or 20 with the owner\'s Plus)', () => {
+  async function crowd(n: number) {
+    const { raw, db } = freshDatabase();
+    const ids = Array.from({ length: n }, (_, i) => `p_m${i}`);
+    insertProfile(raw, 'p_owner', 'owner');
+    for (const id of ids) insertProfile(raw, id, id.slice(2));
+    const env = makeEnv(db);
+    return { env, raw, ids, owner: await tokenFor(env, 'p_owner'), t: (id: string) => tokenFor(env, id) };
+  }
+  const join = async (env: Env, token: string, invite_code: string) =>
+    call(env, 'POST', '/v1/shared-lists/join', { token, body: { invite_code } });
+
+  it('a free owner\'s list stops at five people', async () => {
+    const { env, ids, owner, t } = await crowd(5);
+    const { invite_code } = await makeList(env, owner);
+    for (const id of ids.slice(0, 4)) expect((await join(env, await t(id), invite_code)).status).toBe(200);
+    const sixth = await join(env, await t(ids[4]!), invite_code);
+    expect(sixth.status).toBe(403);
+    expect(sixth.json.error.code).toBe('list_full');
+  });
+
+  it('a Plus owner\'s list admits a sixth, up to twenty', async () => {
+    const { env, raw, ids, owner, t } = await crowd(20);
+    raw.prepare("UPDATE profiles SET is_plus = 1 WHERE id = 'p_owner'").run();
+    const { invite_code } = await makeList(env, owner);
+    for (const id of ids.slice(0, 19)) expect((await join(env, await t(id), invite_code)).status).toBe(200);
+    expect((await join(env, await t(ids[19]!), invite_code)).json.error.code).toBe('list_full');
+  });
+
+  it('a lapse removes nobody; it only stops admitting more', async () => {
+    const { env, raw, ids, owner, t } = await crowd(8);
+    raw.prepare("UPDATE profiles SET is_plus = 0, plus_until = '2026-01-01T00:00:00.000Z' WHERE id = 'p_owner'").run();
+    const { id, invite_code } = await makeList(env, owner);
+    for (const m of ids.slice(0, 6)) {
+      raw.prepare("INSERT INTO shared_list_members (list_id, member_id, role, joined_at) VALUES (?, ?, 'member', '2026-11-01')").run(id, m);
+    }
+    expect((await call(env, 'GET', `/v1/shared-lists/${id}`, { token: owner })).json.members).toHaveLength(7);
+    expect((await join(env, await t(ids[7]!), invite_code)).json.error.code).toBe('list_full');
+  });
+
+  it('a lapsed owner keeps every route open except starting another', async () => {
+    const { env, raw, ids, owner, t } = await crowd(1);
+    const { id, invite_code } = await makeList(env, owner);
+    raw.prepare("UPDATE profiles SET is_plus = 0, plus_until = '2026-01-01T00:00:00.000Z' WHERE id = 'p_owner'").run();
+    const friend = await t(ids[0]!);
+    expect((await join(env, friend, invite_code)).status).toBe(200);
+    expect((await call(env, 'POST', `/v1/shared-lists/${id}/items`, { token: friend, body: { target_source: 'movie', target_key: 'Heat' } })).status).toBe(200);
+    const itemId = (await call(env, 'GET', `/v1/shared-lists/${id}`, { token: owner })).json.items[0].id;
+    expect((await call(env, 'POST', `/v1/shared-lists/${id}/items/${itemId}/watched`, { token: owner })).status).toBe(200);
+    expect((await call(env, 'PATCH', `/v1/shared-lists/${id}`, { token: owner, body: { name: 'New' } })).status).toBe(200);
+    expect((await call(env, 'PATCH', `/v1/shared-lists/${id}`, { token: owner, body: { rotate_invite: true } })).status).toBe(200);
+    expect((await call(env, 'GET', '/v1/shared-lists', { token: friend })).status).toBe(200);
+    expect((await call(env, 'POST', '/v1/shared-lists', { token: owner, body: { name: 'Two' } })).json.error.code).toBe('plus_required');
+  });
+});

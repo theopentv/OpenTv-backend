@@ -44,12 +44,44 @@ describe('starting a together', () => {
     expect(second.json.error.code).toBe('plus_required');
   });
 
-  it('is counted apart from ordinary lists, both ways', async () => {
-    const { env, friend } = await world();
-    const list = await call(env, 'POST', '/v1/shared-lists', { token: friend, body: { name: 'Films' } });
-    expect(list.status).toBe(200);
-    const together = await call(env, 'POST', '/v1/shared-lists', { token: friend, body: { kind: 'together', item: SHOW } });
-    expect(together.status).toBe(200);
+  it('is counted WITH ordinary lists, both ways (2.4.4)', async () => {
+    const { env, t } = await world();
+    const a = await t('a');
+    expect((await call(env, 'POST', '/v1/shared-lists', { token: a, body: { name: 'Films' } })).status).toBe(200);
+    const together = await call(env, 'POST', '/v1/shared-lists', { token: a, body: { kind: 'together', item: SHOW } });
+    expect(together.status).toBe(403);
+    expect(together.json.error).toMatchObject({ code: 'plus_required', message: 'Starting another shared list needs OpenTV Plus.' });
+    const b = await t('b');
+    expect((await call(env, 'POST', '/v1/shared-lists', { token: b, body: { kind: 'together', item: SHOW } })).status).toBe(200);
+    const list = await call(env, 'POST', '/v1/shared-lists', { token: b, body: { name: 'Films' } });
+    expect(list.status).toBe(403);
+    expect(list.json.error.code).toBe('plus_required');
+  });
+
+  it('an owner of a list AND a together from before 2.4.4 keeps both, working; only a third is refused', async () => {
+    const { env, raw, friend } = await world();
+    for (const [id, kind] of [['sl_old_list', 'list'], ['sl_old_tog', 'together']] as const) {
+      raw
+        .prepare(
+          `INSERT INTO shared_lists (id, owner_id, created_by, name, invite_code, created_at, kind)
+           VALUES (?, 'p_friend', 'p_friend', 'Old', ?, '2026-11-01T00:00:00.000Z', ?)`,
+        )
+        .run(id, `CODE${id}`, kind);
+      raw
+        .prepare("INSERT INTO shared_list_members (list_id, member_id, role, joined_at, tracking) VALUES (?, 'p_friend', 'owner', '2026-11-01', ?)")
+        .run(id, kind === 'together' ? 1 : null);
+    }
+    for (const id of ['sl_old_list', 'sl_old_tog']) {
+      expect((await call(env, 'POST', `/v1/shared-lists/${id}/items`, { token: friend, body: SHOW })).json).toEqual({ added: true });
+      expect((await call(env, 'PATCH', `/v1/shared-lists/${id}`, { token: friend, body: { name: 'Renamed' } })).status).toBe(200);
+      expect((await call(env, 'PATCH', `/v1/shared-lists/${id}`, { token: friend, body: { rotate_invite: true } })).status).toBe(200);
+    }
+    const togItem = (await call(env, 'GET', '/v1/shared-lists/sl_old_tog', { token: friend })).json.items[0].id;
+    expect((await put(env, friend, 'sl_old_tog', togItem, { season: 1, episode: 1 })).status).toBe(200);
+    expect((await call(env, 'PUT', '/v1/shared-lists/sl_old_tog/mark-together', { token: friend, body: { on: true } })).status).toBe(200);
+    const third = await call(env, 'POST', '/v1/shared-lists', { token: friend, body: { name: 'Third' } });
+    expect(third.status).toBe(403);
+    expect(third.json.error.code).toBe('plus_required');
   });
 
   it('Plus starts as many as it likes', async () => {
@@ -81,17 +113,15 @@ describe('starting a together', () => {
     }
   });
 
-  it('does not use up the free ordinary list', async () => {
+  it('uses up the free ordinary list (2.4.4: one count across kinds)', async () => {
     const { env, raw, owner } = await world();
     await startTogether(env, owner);
     raw.prepare("UPDATE profiles SET is_plus = 0 WHERE id = 'p_owner'").run();
     const res = await call(env, 'POST', '/v1/shared-lists', { token: owner, body: { name: 'Sunday films' } });
-    expect(res.status).toBe(200);
-    const index = await call(env, 'GET', '/v1/shared-lists', { token: owner });
-    expect(index.json.lists.find((l: { id: string }) => l.id === res.json.id)).toMatchObject({ kind: 'list', show: null });
+    expect(res.json.error.code).toBe('plus_required');
   });
 
-  it('a member adds a show and removes it again, but never the last one (2.4.1)', async () => {
+  it('a member adds a show and removes it again, and the last one too (2.4.4)', async () => {
     const { env, raw, owner, friend } = await world();
     raw.prepare("UPDATE profiles SET is_plus = 0 WHERE id = 'p_owner'").run();
     const { id, invite_code, itemId } = await startTogether(env, owner);
@@ -102,45 +132,41 @@ describe('starting a together', () => {
     expect(items.map((i) => i.target_key).sort()).toEqual(['1', '121361']);
     const lost = items.find((i) => i.target_key === '1')!.id;
     expect((await call(env, 'DELETE', `/v1/shared-lists/${id}/items/${lost}`, { token: friend })).status).toBe(200);
-    expect((await call(env, 'DELETE', `/v1/shared-lists/${id}/items/${itemId}`, { token: owner })).status).toBe(403);
+    // An empty shared list is fine; it stays a together for 2.4.3 phones.
+    expect((await call(env, 'DELETE', `/v1/shared-lists/${id}/items/${itemId}`, { token: owner })).status).toBe(200);
+    const detail = await call(env, 'GET', `/v1/shared-lists/${id}`, { token: owner });
+    expect(detail.json).toMatchObject({ kind: 'together', items: [] });
   });
 
-  it('refuses a film in a together', async () => {
+  it('a film turns a together into a list, for good (2.4.4, E2)', async () => {
     const { env, owner } = await world();
     const { id } = await startTogether(env, owner);
     const add = await call(env, 'POST', `/v1/shared-lists/${id}/items`, { token: owner, body: { target_source: 'movie', target_key: 'Heat' } });
-    expect(add.status).toBe(400);
+    expect(add.json).toEqual({ added: true });
+    expect((await call(env, 'GET', `/v1/shared-lists/${id}`, { token: owner })).json.kind).toBe('list');
+    const row = (await call(env, 'GET', '/v1/shared-lists', { token: owner })).json.lists.find((l: { id: string }) => l.id === id);
+    expect(row).toMatchObject({ kind: 'list', show: null });
   });
 
-  it('as many shows free as people in it; past that the OWNER needs Plus (2.4.1)', async () => {
-    const { env, raw, owner, friend } = await world();
+  it('no per-show limit (2.4.4): a free owner alone adds as many shows as they like', async () => {
+    const { env, raw, owner } = await world();
     raw.prepare("UPDATE profiles SET is_plus = 0 WHERE id = 'p_owner'").run();
-    const { id, invite_code } = await startTogether(env, owner);
-    const addShow = (token: string, key: string) =>
-      call(env, 'POST', `/v1/shared-lists/${id}/items`, { token, body: { target_source: 'tvdb', target_key: key } });
-    // Alone: the one show it started with is the free one.
-    expect((await addShow(owner, '1')).json.error.code).toBe('plus_required');
-    await call(env, 'POST', '/v1/shared-lists/join', { token: friend, body: { invite_code } });
-    expect((await addShow(friend, '1')).status).toBe(200);
-    expect((await addShow(friend, '2')).json.error.code).toBe('plus_required');
-    // A show already in it is "not added", never a paywall.
-    expect((await addShow(friend, '1')).json).toEqual({ added: false });
-    // The friend's own Plus does not count; the owner's does.
-    raw.prepare("UPDATE profiles SET is_plus = 1 WHERE id = 'p_friend'").run();
-    expect((await addShow(friend, '2')).status).toBe(403);
-    raw.prepare("UPDATE profiles SET is_plus = 1 WHERE id = 'p_owner'").run();
-    expect((await addShow(friend, '2')).status).toBe(200);
-    // A lapse locks nothing already in it, only adding more.
-    raw.prepare("UPDATE profiles SET is_plus = 0 WHERE id = 'p_owner'").run();
-    expect((await call(env, 'GET', `/v1/shared-lists/${id}`, { token: friend })).json.items).toHaveLength(3);
-    expect((await addShow(friend, '3')).status).toBe(403);
+    const { id } = await startTogether(env, owner);
+    for (let k = 1; k <= 7; k++) {
+      const res = await call(env, 'POST', `/v1/shared-lists/${id}/items`, { token: owner, body: { target_source: 'tvdb', target_key: String(k) } });
+      expect(res.status).toBe(200);
+      expect(res.json).toEqual({ added: true });
+    }
+    // A show already in it is "not added".
+    expect((await call(env, 'POST', `/v1/shared-lists/${id}/items`, { token: owner, body: { target_source: 'tvdb', target_key: '1' } })).json).toEqual({ added: false });
   });
 });
 
 describe('joining a together', () => {
-  it('is free, and stops at five people', async () => {
-    const { env, t, owner } = await world();
+  it('is free, and stops at five people while the owner is free', async () => {
+    const { env, raw, t, owner } = await world();
     const { invite_code } = await startTogether(env, owner);
+    raw.prepare("UPDATE profiles SET is_plus = 0 WHERE id = 'p_owner'").run();
     for (const h of ['friend', 'a', 'b', 'c']) {
       const res = await call(env, 'POST', '/v1/shared-lists/join', { token: await t(h), body: { invite_code } });
       expect(res.json).toMatchObject({ kind: 'together', joined: true });
