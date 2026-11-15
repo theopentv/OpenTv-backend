@@ -4,11 +4,12 @@ import { MIGRATIONS, call, d1, freshDatabase, insertProfile, makeEnv, tokenFor }
 import type { Env } from '@/env';
 
 /**
- * THE 2.4.4 GATE: a 2.4.3 phone against the 2.4.4 server.
+ * THE GATE: the live app (2.4.2) against this server.
  *
  * Every body below is what `mobile/src/community-together.ts` and
- * `community-shared-lists.ts` send on branch 2.4.3, and every assertion is a
- * field that phone reads. Nothing here may change except the two refusals the
+ * `community-shared-lists.ts` send on branch 2.4.2 — byte-identical on branch
+ * 2.4.3, which never shipped (this server ships with the app as 2.4.3) — and
+ * every assertion is a field that phone reads. Nothing here may change except the two refusals the
  * spec intends (§Old phones): creating past the combined free count, and a
  * sixth person joining a free owner's list.
  */
@@ -26,7 +27,7 @@ function fresh() {
   return { raw, env: makeEnv(db) };
 }
 
-describe('a 2.4.3 phone, start to finish', () => {
+describe('a 2.4.2 phone, start to finish', () => {
   it('creates, joins, adds, publishes, marks for both, reads and leaves as before', async () => {
     const { raw, env } = fresh();
     const { owner, friend } = await phones(env);
@@ -93,6 +94,47 @@ describe('a 2.4.3 phone, start to finish', () => {
     await call(env, 'POST', '/v1/shared-lists/join', { token: friend, body: { invite_code } });
     expect((await call(env, 'PUT', `/v1/shared-lists/${id}/mark-together`, { token: friend, body: { on: true } })).json.mark_together.me).toBe(true);
     expect((await call(env, 'GET', `/v1/shared-lists/${id}`, { token: friend })).json.mark_together).toMatchObject({ me: true });
+  });
+});
+
+describe('a 2.4.2 phone on an ordinary list', () => {
+  it('creates, adds a film and a show, ticks, renames, rotates and reads as before — no positions', async () => {
+    const { env } = fresh();
+    const { owner, friend } = await phones(env);
+    // createSharedList(name)
+    const made = await call(env, 'POST', '/v1/shared-lists', { token: owner, body: { name: 'Sunday films' } });
+    expect(Object.keys(made.json).sort()).toEqual(['id', 'invite_code']);
+    const { id, invite_code } = made.json as { id: string; invite_code: string };
+    expect((await call(env, 'POST', '/v1/shared-lists/join', { token: friend, body: { invite_code } })).json).toEqual({
+      id,
+      name: 'Sunday films',
+      kind: 'list',
+      joined: true,
+    });
+    // addSharedItem(): { target_source, target_key, title, poster }
+    for (const body of [
+      { target_source: 'movie', target_key: 'Heat', title: 'Heat', poster: null },
+      { target_source: 'tvdb', target_key: '121361', title: 'Game of Thrones', poster: 'https://x/p.jpg' },
+    ]) {
+      expect((await call(env, 'POST', `/v1/shared-lists/${id}/items`, { token: friend, body })).json).toEqual({ added: true });
+    }
+    const items = (await call(env, 'GET', `/v1/shared-lists/${id}`, { token: owner })).json.items as { id: string; target_key: string }[];
+    // setSharedWatched(): POST / DELETE …/watched, a show ticked like a film.
+    for (const it of items) {
+      expect((await call(env, 'POST', `/v1/shared-lists/${id}/items/${it.id}/watched`, { token: owner })).json).toEqual({ ok: true });
+    }
+    expect((await call(env, 'DELETE', `/v1/shared-lists/${id}/items/${items[0]!.id}/watched`, { token: owner })).json).toEqual({ ok: true });
+    expect((await call(env, 'PATCH', `/v1/shared-lists/${id}`, { token: owner, body: { name: 'Films' } })).json).toEqual({ ok: true });
+    expect((await call(env, 'PATCH', `/v1/shared-lists/${id}`, { token: owner, body: { rotate_invite: true } })).json).toEqual({
+      invite_code: expect.any(String),
+    });
+    const index = (await call(env, 'GET', '/v1/shared-lists', { token: friend })).json.lists[0];
+    expect(index).toMatchObject({ id, name: 'Films', kind: 'list', show: null, items: 2, members: 2, is_owner: false });
+    const d = (await call(env, 'GET', `/v1/shared-lists/${id}`, { token: friend })).json;
+    expect(d).toMatchObject({ kind: 'list', is_member: true, invite_code: null });
+    expect(d).not.toHaveProperty('mark_together');
+    expect(d.members.find((m: { id: string }) => m.id === 'p_owner').watched).toBe(1);
+    expect(d.items.every((i: { positions: unknown[] }) => i.positions.length === 0)).toBe(true);
   });
 });
 
