@@ -253,6 +253,7 @@ sharedLists.post('/shared-lists', requireAuth, async (c) => {
     .bind(me)
     .first<{ n: number }>();
 
+  let plus = false;
   if ((used?.n ?? 0) >= FREE_OWNED_LISTS) {
     const owner = await c.env.DB.prepare('SELECT is_plus, plus_until FROM profiles WHERE id = ? AND deleted_at IS NULL')
       .bind(me)
@@ -261,31 +262,44 @@ sharedLists.post('/shared-lists', requireAuth, async (c) => {
     if (!plusOn(owner, new Date().toISOString())) {
       return fail(c, 403, 'plus_required', 'Starting another shared list needs OpenTV Plus.');
     }
+    plus = true;
   }
 
   const id = newId('sl');
   const code = newInviteCode();
   const now = new Date().toISOString();
-  await c.env.DB.batch([
+  /*
+   * THE COUNT IS RE-ASKED BY THE INSERT ITSELF, so two creates landing at once
+   * from a free account keep one, not two. The rows after it are guarded on
+   * the list existing, so a refused create leaves nothing behind.
+   */
+  const listExists = 'EXISTS (SELECT 1 FROM shared_lists WHERE id = ?)';
+  const [made] = await c.env.DB.batch([
     c.env.DB.prepare(
-      'INSERT INTO shared_lists (id, owner_id, created_by, name, invite_code, created_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    ).bind(id, me, me, name, code, now, kind),
+      `INSERT INTO shared_lists (id, owner_id, created_by, name, invite_code, created_at, kind)
+       SELECT ?, ?, ?, ?, ?, ?, ?
+        WHERE ? = 1 OR (SELECT COUNT(*) FROM shared_lists WHERE created_by = ? AND (deleted_at IS NULL OR was_shared = 1)) < ?`,
+    ).bind(id, me, me, name, code, now, kind, plus ? 1 : 0, me, FREE_OWNED_LISTS),
     // The owner is a MEMBER with role 'owner', so "who is in this list" is one
     // question with one answer everywhere it is asked. A together comes from a
-    // 2.4.3 phone, whose starting one was its consent to share positions (E9);
+    // 2.4.2 phone, whose starting one was its consent to share positions (E9);
     // anything else starts unasked (NULL).
     c.env.DB.prepare(
-      "INSERT INTO shared_list_members (list_id, member_id, role, joined_at, tracking) VALUES (?, ?, 'owner', ?, ?)",
-    ).bind(id, me, now, kind === 'together' ? 1 : null),
+      `INSERT INTO shared_list_members (list_id, member_id, role, joined_at, tracking)
+       SELECT ?, ?, 'owner', ?, ? WHERE ${listExists}`,
+    ).bind(id, me, now, kind === 'together' ? 1 : null, id),
     ...(item
       ? [
           c.env.DB.prepare(
             `INSERT INTO shared_list_items (id, list_id, added_by, target_source, target_key, title, poster, created_at)
-             VALUES (?, ?, ?, 'tvdb', ?, ?, ?, ?)`,
-          ).bind(newId('si'), id, me, item.target_key, item.title, item.poster, now),
+             SELECT ?, ?, ?, 'tvdb', ?, ?, ?, ? WHERE ${listExists}`,
+          ).bind(newId('si'), id, me, item.target_key, item.title, item.poster, now, id),
         ]
       : []),
   ]);
+  if ((made?.meta.changes ?? 0) === 0) {
+    return fail(c, 403, 'plus_required', 'Starting another shared list needs OpenTV Plus.');
+  }
 
   return c.json({ id, invite_code: code });
 });
@@ -340,12 +354,19 @@ sharedLists.post('/shared-lists/join', requireAuth, async (c) => {
   // SHARED, FOR GOOD: from here on deleting the list no longer gives its owner
   // the free one back (see the cap in POST /shared-lists). Never cleared, so
   // the friend leaving again changes nothing.
-  await c.env.DB.batch([
+  // The cap is re-counted by the INSERT itself: two people taking the last
+  // seat at once get one seat between them, not two.
+  const [seat] = await c.env.DB.batch([
     c.env.DB.prepare(
-      "INSERT INTO shared_list_members (list_id, member_id, role, joined_at) VALUES (?, ?, 'member', ?)",
-    ).bind(list.id, me, new Date().toISOString()),
-    c.env.DB.prepare('UPDATE shared_lists SET was_shared = 1 WHERE id = ?').bind(list.id),
+      `INSERT INTO shared_list_members (list_id, member_id, role, joined_at)
+       SELECT ?, ?, 'member', ?
+        WHERE (SELECT COUNT(*) FROM shared_list_members WHERE list_id = ?) < ?`,
+    ).bind(list.id, me, new Date().toISOString(), list.id, cap),
+    c.env.DB.prepare(
+      "UPDATE shared_lists SET was_shared = 1 WHERE id = ? AND EXISTS (SELECT 1 FROM shared_list_members WHERE list_id = ? AND role = 'member')",
+    ).bind(list.id, list.id),
   ]);
+  if ((seat?.meta.changes ?? 0) === 0) return fail(c, 403, 'list_full', 'This list is full.');
 
   return c.json({ id: list.id, name: list.name, kind: list.kind, joined: true });
 });

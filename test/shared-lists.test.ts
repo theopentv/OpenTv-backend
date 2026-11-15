@@ -466,3 +466,69 @@ describe('the index carries refs and my own opt-in (2.4.4)', () => {
     expect(await mine(owner)).toBe(true);
   });
 });
+
+/** `env` whose DB runs `then` right after the first read whose SQL contains `match` — a second request landing in between. */
+function between(env: Env, match: string, then: () => void): Env {
+  const db = env.DB;
+  let done = false;
+  const DB = {
+    ...db,
+    prepare(sql: string) {
+      const p = db.prepare(sql);
+      if (!sql.includes(match)) return p;
+      return {
+        ...p,
+        bind: (...v: unknown[]) => {
+          const b = p.bind(...v);
+          return {
+            ...b,
+            first: async () => {
+              const row = await b.first();
+              if (!done) (done = true), then();
+              return row;
+            },
+          } as D1PreparedStatement;
+        },
+      } as D1PreparedStatement;
+    },
+  } as D1Database;
+  return { ...env, DB };
+}
+
+describe('limits hold under a race (2.4.4)', () => {
+  it('two people joining for the last seat: the write itself enforces the cap', async () => {
+    const { env, raw, owner, friend } = await world();
+    const { id, invite_code } = await makeList(env, owner);
+    for (const m of ['a', 'b', 'c']) {
+      insertProfile(raw, `p_${m}`, m);
+      raw.prepare("INSERT INTO shared_list_members (list_id, member_id, role, joined_at) VALUES (?, ?, 'member', '2026-11-01')").run(id, `p_${m}`);
+    }
+    insertProfile(raw, 'p_d', 'd');
+    // Four in; the fifth seat is taken by somebody else right after this join counted.
+    const racing = between(env, 'o.is_plus', () => {
+      raw.prepare("INSERT INTO shared_list_members (list_id, member_id, role, joined_at) VALUES (?, 'p_d', 'member', '2026-11-02')").run(id);
+    });
+    const res = await call(racing, 'POST', '/v1/shared-lists/join', { token: friend, body: { invite_code } });
+    expect(res.status).toBe(403);
+    expect(res.json.error.code).toBe('list_full');
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM shared_list_members WHERE list_id = ?').get(id)).toEqual({ n: 5 });
+  });
+
+  it('two creates at once by a free account: only one is kept', async () => {
+    const { env, raw, owner } = await world();
+    const racing = between(env, 'SELECT COUNT(*) AS n FROM shared_lists WHERE created_by', () => {
+      raw
+        .prepare(
+          `INSERT INTO shared_lists (id, owner_id, created_by, name, invite_code, created_at)
+           VALUES ('sl_other', 'p_owner', 'p_owner', 'Other', 'CODEOTHER2', '2026-11-01T00:00:00.000Z')`,
+        )
+        .run();
+    });
+    const res = await call(racing, 'POST', '/v1/shared-lists', { token: owner, body: { kind: 'together', item: { target_source: 'tvdb', target_key: '1', title: 'Lost' } } });
+    expect(res.status).toBe(403);
+    expect(res.json.error.code).toBe('plus_required');
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM shared_lists').get()).toEqual({ n: 1 });
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM shared_list_members').get()).toEqual({ n: 0 });
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM shared_list_items').get()).toEqual({ n: 0 });
+  });
+});
