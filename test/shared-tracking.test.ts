@@ -144,6 +144,19 @@ describe('mark it for both, among the opted-in', () => {
     expect((await detail(env, owner, id)).mark_together).toEqual({ me: true, all: false });
   });
 
+  it('turning tracking off turns my switch off too, so opting back in arrives with it off', async () => {
+    const { env, raw, owner, friend, id } = await world();
+    for (const token of [owner, friend]) {
+      await track(env, token, id, true);
+      await mark(env, token, id, true);
+    }
+    expect((await detail(env, owner, id)).mark_together).toEqual({ me: true, all: true });
+    await track(env, friend, id, false);
+    expect(raw.prepare("SELECT mark_together FROM shared_list_members WHERE member_id = 'p_friend'").get()).toEqual({ mark_together: 0 });
+    await track(env, friend, id, true);
+    expect((await detail(env, friend, id)).mark_together).toEqual({ me: false, all: false });
+  });
+
   it('the switch is stored whatever tracking is, and counts only once tracking is on', async () => {
     const { env, owner, friend, id } = await world();
     await track(env, owner, id, true);

@@ -799,16 +799,16 @@ sharedLists.put('/shared-lists/:id/tracking', requireAuth, async (c) => {
   const on = (body as { on?: unknown } | null)?.on;
   if (typeof on !== 'boolean') return fail(c, 400, 'invalid_body', 'on is true or false.');
 
-  const set = c.env.DB.prepare('UPDATE shared_list_members SET tracking = ? WHERE list_id = ? AND member_id = ?').bind(
-    on ? 1 : 0,
-    id,
-    me,
-  );
   if (on) {
-    await set.run();
+    await c.env.DB.prepare('UPDATE shared_list_members SET tracking = 1 WHERE list_id = ? AND member_id = ?').bind(id, me).run();
   } else {
     await c.env.DB.batch([
-      set,
+      // The switch goes too: opting back in arrives with Mark-for-both off, so
+      // nobody's library is moved by an agreement given before they left.
+      c.env.DB.prepare('UPDATE shared_list_members SET tracking = 0, mark_together = 0 WHERE list_id = ? AND member_id = ?').bind(
+        id,
+        me,
+      ),
       c.env.DB.prepare(
         'DELETE FROM shared_list_positions WHERE member_id = ? AND item_id IN (SELECT id FROM shared_list_items WHERE list_id = ?)',
       ).bind(me, id),
