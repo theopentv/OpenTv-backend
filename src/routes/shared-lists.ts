@@ -379,7 +379,7 @@ sharedLists.get('/shared-lists/:id', requireAuth, async (c) => {
   if (!list) return fail(c, 404, 'not_found', 'No such list.');
 
   const members = await c.env.DB.prepare(
-    `SELECT p.id, p.handle, p.display_name, p.avatar_key, p.is_plus, p.plus_until, m.role, m.mark_together,
+    `SELECT p.id, p.handle, p.display_name, p.avatar_key, p.is_plus, p.plus_until, m.role, m.mark_together, m.tracking,
             (SELECT COUNT(*) FROM shared_list_watched w
                JOIN shared_list_items i ON i.id = w.item_id
               WHERE w.member_id = p.id AND i.list_id = ?) AS watched
@@ -397,8 +397,11 @@ sharedLists.get('/shared-lists/:id', requireAuth, async (c) => {
       plus_until: string | null;
       role: string;
       mark_together: number;
+      tracking: number | null;
       watched: number;
     }>();
+  // Does the CALLER share their own episode here? Only then do they see anybody's (E5).
+  const tracking = member && (members.results ?? []).some((m) => m.id === me && m.tracking === 1);
 
   const items = await c.env.DB.prepare(
     `SELECT i.id, i.added_by, i.target_source, i.target_key, i.title, i.poster, i.created_at,
@@ -420,17 +423,18 @@ sharedLists.get('/shared-lists/:id', requireAuth, async (c) => {
     }>();
 
   /*
-   * WHERE EACH MEMBER IS — members only, the rule `watched` follows: a visitor
-   * learns what the together is and who is in it, never how far anybody got.
-   * Read only for a together, so an ordinary list costs nothing new, and only
-   * for accounts still standing (a deleted one waits for the purge to cascade).
+   * WHERE EACH MEMBER IS — only to a member who shares their own (E5): nobody
+   * watches the race without being in it, and a visitor never sees it. Only
+   * opted-in members' rows, and only accounts still standing (a deleted one
+   * waits for the purge to cascade).
    */
   const positions = new Map<string, { member_id: string; season: number; episode: number; updated_at: string }[]>();
-  if (member && list.kind === 'together') {
+  if (tracking) {
     const rows = await c.env.DB.prepare(
       `SELECT s.item_id, s.member_id, s.season, s.episode, s.updated_at
          FROM shared_list_positions s
          JOIN shared_list_items i ON i.id = s.item_id
+         JOIN shared_list_members m ON m.list_id = i.list_id AND m.member_id = s.member_id AND m.tracking = 1
          JOIN profiles p ON p.id = s.member_id AND p.deleted_at IS NULL
         WHERE i.list_id = ?`,
     )
@@ -462,6 +466,8 @@ sharedLists.get('/shared-lists/:id', requireAuth, async (c) => {
       is_me: m.id === me,
       // Between the members. A visitor sees who is here, not how far each has got.
       watched: member ? m.watched : 0,
+      // "Show which episode I'm on": null = never asked. Members only.
+      tracking: member ? (m.tracking == null ? null : m.tracking === 1) : null,
     })),
     items: (items.results ?? []).map((i) => ({
       id: i.id,
@@ -474,8 +480,8 @@ sharedLists.get('/shared-lists/:id', requireAuth, async (c) => {
       watched_by: i.watched_by ? i.watched_by.split(',') : [],
       positions: positions.get(i.id) ?? [],
     })),
-    // Members of a together only, like the positions it acts on (2.4.0).
-    ...(member && list.kind === 'together' ? { mark_together: markTogether(members.results ?? [], me) } : {}),
+    // Opted-in members only, like the positions it acts on (E5).
+    ...(tracking ? { mark_together: markTogether(members.results ?? [], me) } : {}),
   });
 });
 
@@ -607,29 +613,41 @@ sharedLists.delete('/shared-lists/:id/items/:itemId/watched', requireAuth, async
 // ── PUT/DELETE /v1/shared-lists/:id/items/:itemId/position ─────────────────
 
 /**
- * The item, when the caller is a member of the together it belongs to — one
- * indexed read of list, membership and item (the 3 rows the budget counts).
- * An ordinary list answers 404 like a list you are not in: a position means
- * nothing on it.
+ * The item, its list's kind and the caller's opt-in, when the caller is a
+ * member of the list it belongs to — one indexed read of list, membership and
+ * item (the 3 rows the budget counts). Null for anybody else: 404.
  */
-async function togetherItem(db: D1Database, listId: string, itemId: string, me: string): Promise<boolean> {
-  const row = await db
+async function togetherItem(
+  db: D1Database,
+  listId: string,
+  itemId: string,
+  me: string,
+): Promise<{ source: string; kind: Kind; tracking: number | null } | null> {
+  return db
     .prepare(
-      `SELECT 1 AS ok FROM shared_list_items i
-         JOIN shared_lists l ON l.id = i.list_id AND l.deleted_at IS NULL AND l.kind = 'together'
+      `SELECT i.target_source AS source, l.kind AS kind, m.tracking AS tracking FROM shared_list_items i
+         JOIN shared_lists l ON l.id = i.list_id AND l.deleted_at IS NULL
          JOIN shared_list_members m ON m.list_id = l.id AND m.member_id = ?
         WHERE i.id = ? AND i.list_id = ?`,
     )
     .bind(me, itemId, listId)
-    .first<{ ok: number }>();
-  return row != null;
+    .first<{ source: string; kind: Kind; tracking: number | null }>();
 }
 
 sharedLists.put('/shared-lists/:id/items/:itemId/position', requireAuth, async (c) => {
   const me = c.get('profileId');
+  const id = c.req.param('id');
   const itemId = c.req.param('itemId');
-  if (!(await togetherItem(c.env.DB, c.req.param('id'), itemId, me))) {
-    return fail(c, 404, 'not_found', 'No such together.');
+  const target = await togetherItem(c.env.DB, id, itemId, me);
+  if (!target) return fail(c, 404, 'not_found', 'No such item.');
+  if (target.source !== 'tvdb') return fail(c, 400, 'target_invalid', 'Only a show has a position.');
+  /*
+   * NOTHING IS STORED BEFORE THE MEMBER SAYS SO (D9) — except on a together,
+   * where a 2.4.3 phone publishing IS saying so: it has no switch, and starting
+   * or joining one was the consent (E9). New phones never PUT before opting in.
+   */
+  if (target.kind === 'list' && target.tracking !== 1) {
+    return fail(c, 403, 'tracking_off', 'Turn on "Show which episode I\'m on" first.');
   }
 
   let body: unknown;
@@ -651,21 +669,28 @@ sharedLists.put('/shared-lists/:id/items/:itemId/position', requireAuth, async (
    * longer says. Only ever the caller's own row — `member_id` is the session,
    * never the body.
    */
-  await c.env.DB.prepare(
+  const write = c.env.DB.prepare(
     `INSERT OR REPLACE INTO shared_list_positions (item_id, member_id, season, episode, updated_at)
      VALUES (?, ?, ?, ?, ?)`,
-  )
-    .bind(itemId, me, season, episode, new Date().toISOString())
-    .run();
+  ).bind(itemId, me, season, episode, new Date().toISOString());
+  if (target.kind === 'together') {
+    await c.env.DB.batch([
+      write,
+      c.env.DB.prepare('UPDATE shared_list_members SET tracking = 1 WHERE list_id = ? AND member_id = ?').bind(id, me),
+    ]);
+  } else {
+    await write.run();
+  }
   return c.json({ ok: true });
 });
 
 sharedLists.delete('/shared-lists/:id/items/:itemId/position', requireAuth, async (c) => {
   const me = c.get('profileId');
   const itemId = c.req.param('itemId');
-  if (!(await togetherItem(c.env.DB, c.req.param('id'), itemId, me))) {
-    return fail(c, 404, 'not_found', 'No such together.');
-  }
+  const target = await togetherItem(c.env.DB, c.req.param('id'), itemId, me);
+  if (!target) return fail(c, 404, 'not_found', 'No such item.');
+  if (target.source !== 'tvdb') return fail(c, 400, 'target_invalid', 'Only a show has a position.');
+  // Removing your own cursor is always allowed, opted in or not.
   // Nothing watched any more (or the show left this phone): back to "Not started".
   await c.env.DB.prepare('DELETE FROM shared_list_positions WHERE item_id = ? AND member_id = ?')
     .bind(itemId, me)
@@ -681,18 +706,20 @@ sharedLists.delete('/shared-lists/:id/items/:itemId/position', requireAuth, asyn
  * `all` is true. The server only says whether everybody agreed — it learns no
  * episode it did not already hold as a position (§0).
  *
- * EVERYBODY, AND AT LEAST TWO. One person's switch never writes into another
- * person's library: it is only on for anybody once every member has turned it
- * on, and a together of one has nobody to follow. A member joining later
- * starts off, so `all` goes false until they agree too.
+ * EVERYBODY WHO SHARES THEIR EPISODE, AND AT LEAST TWO (2.4.4). One
+ * person's switch never writes into another person's library: it is only on
+ * for anybody once every opted-in member has turned it on, and a list with one
+ * opted-in member has nobody to follow. A member who has not opted in is not
+ * in the race: they neither block `all` nor get caught up. One who opts in
+ * later arrives with the switch off, so `all` goes false until they agree too.
  *
- * NO PLUS. It changes nothing on the server, and a together already paid (or
- * was the free one) when it was started (D11).
+ * NO PLUS. It changes nothing on the server.
  */
-function markTogether(members: { id: string; mark_together: number }[], me: string) {
+function markTogether(members: { id: string; mark_together: number; tracking: number | null }[], me: string) {
+  const racing = members.filter((m) => m.tracking === 1);
   return {
-    me: members.some((m) => m.id === me && m.mark_together === 1),
-    all: members.length >= 2 && members.every((m) => m.mark_together === 1),
+    me: racing.some((m) => m.id === me && m.mark_together === 1),
+    all: racing.length >= 2 && racing.every((m) => m.mark_together === 1),
   };
 }
 
@@ -701,7 +728,7 @@ sharedLists.put('/shared-lists/:id/mark-together', requireAuth, async (c) => {
   const id = c.req.param('id');
   const membership = await membershipOf(c.env.DB, id, me);
   if (!membership) return fail(c, 404, 'not_found', 'No such list.');
-  if (membership.kind !== 'together') return fail(c, 403, 'forbidden', 'Only a together marks for both.');
+  // Any list (2.4.4). Stored whatever the caller's tracking; it only counts while that is on.
 
   let body: unknown;
   try {
@@ -712,19 +739,69 @@ sharedLists.put('/shared-lists/:id/mark-together', requireAuth, async (c) => {
   const on = (body as { on?: unknown } | null)?.on;
   if (typeof on !== 'boolean') return fail(c, 400, 'invalid_body', 'on is true or false.');
 
-  // Only ever the caller's own row — `member_id` is the session, never the body.
-  await c.env.DB.prepare('UPDATE shared_list_members SET mark_together = ? WHERE list_id = ? AND member_id = ?')
-    .bind(on ? 1 : 0, id, me)
+  /*
+   * Only ever the caller's own row — `member_id` is the session, never the body.
+   * On a together this also opts the caller in, as a position PUT does (E9): a
+   * 2.4.3 phone has no other switch, and one that joined but has not ticked an
+   * episode yet would otherwise turn this on and read it back off. New phones
+   * show the switch only once tracking is on, so it never reaches them.
+   */
+  await c.env.DB.prepare(
+    `UPDATE shared_list_members SET mark_together = ?,
+            tracking = CASE WHEN ? = 'together' THEN 1 ELSE tracking END
+      WHERE list_id = ? AND member_id = ?`,
+  )
+    .bind(on ? 1 : 0, membership.kind, id, me)
     .run();
   // The same members the detail GET counts: accounts still standing.
   const rows = await c.env.DB.prepare(
-    `SELECT m.member_id AS id, m.mark_together FROM shared_list_members m
+    `SELECT m.member_id AS id, m.mark_together, m.tracking FROM shared_list_members m
        JOIN profiles p ON p.id = m.member_id AND p.deleted_at IS NULL
       WHERE m.list_id = ?`,
   )
     .bind(id)
-    .all<{ id: string; mark_together: number }>();
+    .all<{ id: string; mark_together: number; tracking: number | null }>();
   return c.json({ ok: true, mark_together: markTogether(rows.results ?? [], me) });
+});
+
+// ── PUT /v1/shared-lists/:id/tracking ──────────────────────────────────────
+
+/**
+ * "SHOW WHICH EPISODE I'M ON" (2.4.4, D9/E8) — the caller's own answer for this
+ * list, the same on every device of the account. Off deletes their positions
+ * in this list in the same batch: turning it off is a request to forget, not
+ * to hide. Free at every tier.
+ */
+sharedLists.put('/shared-lists/:id/tracking', requireAuth, async (c) => {
+  const me = c.get('profileId');
+  const id = c.req.param('id');
+  if (!(await roleOf(c.env.DB, id, me))) return fail(c, 404, 'not_found', 'No such list.');
+
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return fail(c, 400, 'invalid_body', 'Body must be JSON.');
+  }
+  const on = (body as { on?: unknown } | null)?.on;
+  if (typeof on !== 'boolean') return fail(c, 400, 'invalid_body', 'on is true or false.');
+
+  const set = c.env.DB.prepare('UPDATE shared_list_members SET tracking = ? WHERE list_id = ? AND member_id = ?').bind(
+    on ? 1 : 0,
+    id,
+    me,
+  );
+  if (on) {
+    await set.run();
+  } else {
+    await c.env.DB.batch([
+      set,
+      c.env.DB.prepare(
+        'DELETE FROM shared_list_positions WHERE member_id = ? AND item_id IN (SELECT id FROM shared_list_items WHERE list_id = ?)',
+      ).bind(me, id),
+    ]);
+  }
+  return c.json({ ok: true, tracking: on });
 });
 
 // ── PATCH /v1/shared-lists/:id ──────────────────────────────────────────────

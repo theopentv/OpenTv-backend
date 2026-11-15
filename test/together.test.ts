@@ -211,7 +211,7 @@ describe('positions', () => {
     }
   });
 
-  it('refuses a non-member, and any ordinary list', async () => {
+  it('refuses a non-member, and an ordinary list until the member opts in (2.4.4)', async () => {
     const { env, owner, stranger } = await world();
     const { id, itemId } = await startTogether(env, owner);
     expect((await put(env, stranger, id, itemId, { season: 1, episode: 1 })).status).toBe(404);
@@ -219,7 +219,29 @@ describe('positions', () => {
     const plain = await call(env, 'POST', '/v1/shared-lists', { token: owner, body: { name: 'Films' } });
     await call(env, 'POST', `/v1/shared-lists/${plain.json.id}/items`, { token: owner, body: { target_source: 'tvdb', target_key: '9' } });
     const plainItem = (await call(env, 'GET', `/v1/shared-lists/${plain.json.id}`, { token: owner })).json.items[0].id;
-    expect((await put(env, owner, plain.json.id, plainItem, { season: 1, episode: 1 })).status).toBe(404);
+    expect((await put(env, owner, plain.json.id, plainItem, { season: 1, episode: 1 })).json.error.code).toBe('tracking_off');
+    await call(env, 'PUT', `/v1/shared-lists/${plain.json.id}/tracking`, { token: owner, body: { on: true } });
+    expect((await put(env, owner, plain.json.id, plainItem, { season: 1, episode: 1 })).status).toBe(200);
+  });
+
+  it('a together opts its members in by sending, as a 2.4.3 phone does (E9)', async () => {
+    const { env, owner, friend } = await world();
+    const { id, invite_code, itemId } = await startTogether(env, owner);
+    const tracking = async () =>
+      Object.fromEntries(
+        ((await call(env, 'GET', `/v1/shared-lists/${id}`, { token: owner })).json.members as { id: string; tracking: boolean | null }[]).map(
+          (m) => [m.id, m.tracking],
+        ),
+      );
+    await call(env, 'POST', '/v1/shared-lists/join', { token: friend, body: { invite_code } });
+    expect(await tracking()).toEqual({ p_owner: true, p_friend: null });
+    await put(env, friend, id, itemId, { season: 1, episode: 1 });
+    expect((await tracking()).p_friend).toBe(true);
+    // Turned off on a new phone, a 2.4.3 phone's next tick turns it back on — documented, not a bug.
+    await call(env, 'PUT', `/v1/shared-lists/${id}/tracking`, { token: friend, body: { on: false } });
+    expect((await tracking()).p_friend).toBe(false);
+    expect((await put(env, friend, id, itemId, { season: 1, episode: 2 })).status).toBe(200);
+    expect((await tracking()).p_friend).toBe(true);
   });
 
   it('a visitor sees the together and who is in it, never where anybody is', async () => {
@@ -316,15 +338,19 @@ describe('mark it for both of us (2.4.0)', () => {
     expect((await mark(env, owner, id, true)).json).toEqual({ ok: true, mark_together: { me: true, all: false } });
     await call(env, 'POST', '/v1/shared-lists/join', { token: friend, body: { invite_code } });
     expect((await mark(env, friend, id, true)).json.mark_together).toEqual({ me: true, all: true });
-    // A third member arrives off, so nobody is marked for until they agree.
+    // A third member arrives unasked (2.4.4): not in the race, so they block
+    // nothing until they share their episode; then they arrive off, and nobody
+    // is marked for until they agree.
     const a = await t('a');
     await call(env, 'POST', '/v1/shared-lists/join', { token: a, body: { invite_code } });
+    expect((await call(env, 'GET', `/v1/shared-lists/${id}`, { token: owner })).json.mark_together).toEqual({ me: true, all: true });
+    await call(env, 'PUT', `/v1/shared-lists/${id}/tracking`, { token: a, body: { on: true } });
     expect((await call(env, 'GET', `/v1/shared-lists/${id}`, { token: owner })).json.mark_together).toEqual({ me: true, all: false });
     expect((await mark(env, a, id, true)).json.mark_together.all).toBe(true);
     expect((await mark(env, friend, id, false)).json.mark_together).toEqual({ me: false, all: false });
   });
 
-  it('is in the detail for members of a together only', async () => {
+  it('is in the detail for opted-in members only (a together\'s owner is in from the start)', async () => {
     const { env, owner, stranger } = await world();
     const { id } = await startTogether(env, owner);
     expect((await call(env, 'GET', `/v1/shared-lists/${id}`, { token: owner })).json.mark_together).toEqual({ me: false, all: false });
@@ -333,11 +359,11 @@ describe('mark it for both of us (2.4.0)', () => {
     expect((await call(env, 'GET', `/v1/shared-lists/${plain.json.id}`, { token: owner })).json).not.toHaveProperty('mark_together');
   });
 
-  it('refuses an ordinary list, a non-member, a missing list and a bad body', async () => {
+  it('works on any list (2.4.4); refuses a non-member, a missing list and a bad body', async () => {
     const { env, owner, stranger } = await world();
     const { id } = await startTogether(env, owner);
     const plain = await call(env, 'POST', '/v1/shared-lists', { token: owner, body: { name: 'Films' } });
-    expect((await mark(env, owner, plain.json.id, true)).status).toBe(403);
+    expect((await mark(env, owner, plain.json.id, true)).status).toBe(200);
     expect((await mark(env, stranger, id, true)).status).toBe(404);
     expect((await mark(env, owner, 'sl_nope', true)).status).toBe(404);
     expect((await mark(env, owner, id, 'yes')).status).toBe(400);

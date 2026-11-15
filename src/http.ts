@@ -51,6 +51,7 @@ export type ErrorCode =
   // accepted" (21 Oct). Still a 403, so an app that predates it treats it the
   // same way; 1.7.0 already knows the code and shows this message's English.
   | 'list_full'
+  | 'tracking_off'
   // Signed in, but the email address behind the account is still unconfirmed.
   // Its own code rather than a plain `forbidden` because the app has to tell
   // these apart: one is "you may not", the other is "finish this first", and
