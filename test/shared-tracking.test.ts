@@ -103,6 +103,38 @@ describe('the opt-in', () => {
     expect((await put(env, friend, id, show)).json.error.code).toBe('tracking_off');
   });
 
+  it('turning it off between the check and the write stores nothing (the write is conditional)', async () => {
+    const { env, raw, friend, id, show } = await world();
+    await track(env, friend, id, true);
+    // The friend turns it off on another device right after this PUT read their row.
+    const db = env.DB;
+    const racing: D1Database = {
+      ...db,
+      prepare(sql: string) {
+        const p = db.prepare(sql);
+        if (!sql.includes('m.tracking AS tracking FROM shared_list_items')) return p;
+        return {
+          ...p,
+          bind: (...v: unknown[]) => {
+            const b = p.bind(...v);
+            return {
+              ...b,
+              first: async () => {
+                const row = await b.first();
+                raw.prepare("UPDATE shared_list_members SET tracking = 0 WHERE member_id = 'p_friend'").run();
+                return row;
+              },
+            } as D1PreparedStatement;
+          },
+        } as D1PreparedStatement;
+      },
+    } as D1Database;
+    const res = await put({ ...env, DB: racing }, friend, id, show);
+    expect(res.status).toBe(403);
+    expect(res.json.error.code).toBe('tracking_off');
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM shared_list_positions').get()).toEqual({ n: 0 });
+  });
+
   it('a film has no position', async () => {
     const { env, friend, id, film } = await world();
     await track(env, friend, id, true);

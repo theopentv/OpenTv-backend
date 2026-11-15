@@ -682,17 +682,32 @@ sharedLists.put('/shared-lists/:id/items/:itemId/position', requireAuth, async (
    * longer says. Only ever the caller's own row — `member_id` is the session,
    * never the body.
    */
-  const write = c.env.DB.prepare(
-    `INSERT OR REPLACE INTO shared_list_positions (item_id, member_id, season, episode, updated_at)
-     VALUES (?, ?, ?, ?, ?)`,
-  ).bind(itemId, me, season, episode, new Date().toISOString());
+  const now = new Date().toISOString();
   if (target.kind === 'together') {
     await c.env.DB.batch([
-      write,
+      c.env.DB.prepare(
+        `INSERT OR REPLACE INTO shared_list_positions (item_id, member_id, season, episode, updated_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      ).bind(itemId, me, season, episode, now),
       c.env.DB.prepare('UPDATE shared_list_members SET tracking = 1 WHERE list_id = ? AND member_id = ?').bind(id, me),
     ]);
-  } else {
-    await write.run();
+    return c.json({ ok: true });
+  }
+  /*
+   * CONDITIONAL, NOT CHECKED-THEN-WRITTEN: the opt-in is re-read by the write
+   * itself, so turning it off on another device between the read above and
+   * this line still stores nothing (the off batch has already deleted, and
+   * this must not put a row back).
+   */
+  const res = await c.env.DB.prepare(
+    `INSERT OR REPLACE INTO shared_list_positions (item_id, member_id, season, episode, updated_at)
+     SELECT ?, ?, ?, ?, ?
+      WHERE EXISTS (SELECT 1 FROM shared_list_members WHERE list_id = ? AND member_id = ? AND tracking = 1)`,
+  )
+    .bind(itemId, me, season, episode, now, id, me)
+    .run();
+  if ((res.meta.changes ?? 0) === 0) {
+    return fail(c, 403, 'tracking_off', 'Turn on "Show which episode I\'m on" first.');
   }
   return c.json({ ok: true });
 });
