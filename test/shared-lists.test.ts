@@ -532,3 +532,16 @@ describe('limits hold under a race (2.4.4)', () => {
     expect(raw.prepare('SELECT COUNT(*) AS n FROM shared_list_items').get()).toEqual({ n: 0 });
   });
 });
+
+describe('started (2.4.4)', () => {
+  it('is true on lists I started, false on one handed to me, whatever my role', async () => {
+    const { env, owner, friend } = await world();
+    const { id, invite_code } = await makeList(env, owner);
+    await call(env, 'POST', '/v1/shared-lists/join', { token: friend, body: { invite_code } });
+    expect((await call(env, 'GET', '/v1/shared-lists', { token: owner })).json.lists[0].started).toBe(true);
+    expect((await call(env, 'GET', '/v1/shared-lists', { token: friend })).json.lists[0].started).toBe(false);
+    await call(env, 'DELETE', `/v1/shared-lists/${id}`, { token: owner });
+    const row = (await call(env, 'GET', '/v1/shared-lists', { token: friend })).json.lists[0];
+    expect(row).toMatchObject({ is_owner: true, started: false });
+  });
+});

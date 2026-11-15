@@ -108,6 +108,9 @@ sharedLists.get('/shared-lists', requireAuth, async (c) => {
   const me = c.get('profileId');
   const rows = await c.env.DB.prepare(
     `SELECT l.id, l.name, l.kind, m.role, m.tracking,
+            -- Did I START it (m is my row)? What the free-first count counts,
+            -- unlike is_owner, which a hand-over moves (2.4.4).
+            COALESCE(l.created_by = m.member_id, 0) AS started,
             -- A together row is drawn as its show, so the show travels with
             -- it; an ordinary list reads nothing extra here. The FIRST show
             -- (2.4.1): a together of several keeps the one it started with,
@@ -161,6 +164,7 @@ sharedLists.get('/shared-lists', requireAuth, async (c) => {
       show: string | null;
       role: string;
       tracking: number | null;
+      started: number;
       members: number;
       last_activity: string | null;
       posters: string | null;
@@ -174,6 +178,7 @@ sharedLists.get('/shared-lists', requireAuth, async (c) => {
         ...r,
         items: refs.length,
         is_owner: r.role === 'owner',
+        started: r.started === 1,
         show: r.show ? (JSON.parse(r.show) as TogetherShow) : null,
         // Split here rather than on the phone: GROUP_CONCAT is a transport
         // detail, and an array is what every caller wants.
