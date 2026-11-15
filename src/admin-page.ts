@@ -308,14 +308,22 @@ export const ADMIN_PAGE = `<!doctype html>
     <!-- THE SWITCH IS THE OFFER. Off: the app stops asking and the server
          refuses with 'closed'. A phone with no account cannot hear it (it never
          talks to this server), so its invitation card stays until it signs in. -->
-    <p class="note">Thirty days of Plus once per person, only for somebody who accepts the invitation in the app
-       (an account is required). Nothing is ever given from here.</p>
+    <p class="note">Black Friday 2026: say yes until the end of 1 December, Plus until 1 January, once per person
+       (an account is required). Turning it on gives the month to everybody who already said yes.</p>
     <div class="acts">
       <button class="ghost" id="fmopen">Free month: …</button>
     </div>
     <div class="grid" id="fmcards"></div>
     <p class="note" id="fmdays"></p>
     <p class="note" id="fmheard"></p>
+    <p class="note">Messages, once each. The first tap counts who would get it; the second sends.
+       27 Nov and 1 Dec ones skip anybody who already said yes, and iPhones that never allowed offers.</p>
+    <div class="acts">
+      <button class="ghost" data-bc="open">27 Nov: Black Friday</button>
+      <button class="ghost" data-bc="last">1 Dec: last day</button>
+      <button class="ghost" data-bc="started">1 Dec: Plus is here</button>
+    </div>
+    <p class="note" id="bcout"></p>
     <h2>Photos</h2>
     <div class="tabs" id="tabs">
       <button class="tab on" data-status="pending">Waiting</button>
@@ -1659,6 +1667,8 @@ async function loadFreeMonth() {
   $('fmopen').textContent = fm == null ? 'Free month: …' : fm.open ? 'Free month: on' : 'Free month: OFF';
   if (!fm) return;
   cards($('fmcards'), [
+    ['Said "Count me in"', fm.counted],
+    ['Have this month', fm.claimed_now],
     ['Claimed in the app', fm.claimed],
     ['Then paid', fm.paying],
   ]);
@@ -1671,7 +1681,7 @@ $('fmopen').addEventListener('click', async () => {
   if (fm == null) return;
   const next = !fm.open;
   if (!confirm(next
-    ? 'Turn the free month on? The app starts inviting people to try thirty days of Plus once, and gives it to those who accept.'
+    ? 'Turn the free month on? Everybody who said yes gets Plus until 1 January now, and the app lets people take it.'
     : 'Turn the free month off? Phones stop offering it at their next launch and the server refuses every claim. Months already given keep running.')) return;
   await fetch('/v1/admin/free-month/open', {
     method: 'POST',
@@ -1681,6 +1691,30 @@ $('fmopen').addEventListener('click', async () => {
   });
   await loadFreeMonth();
 });
+let bcAsked = {};
+document.querySelectorAll('[data-bc]').forEach((b) => b.addEventListener('click', async () => {
+  const which = b.dataset.bc;
+  const send = !!bcAsked[which];
+  if (send && !confirm('Send "' + b.textContent + '" to ' + bcAsked[which].devices + ' phones now? This cannot be undone.')) return;
+  const res = await fetch('/v1/admin/broadcast', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify({ which, send }),
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) { $('bcout').textContent = (out.error && out.error.message) || 'That did not work.'; return; }
+  if (!send) {
+    bcAsked[which] = out;
+    $('bcout').textContent = b.textContent + ': ' + out.accounts + ' accounts, ' + out.devices + ' phones (' +
+      Object.entries(out.by_lang).map((e) => e[0] + ' ' + e[1]).join(', ') + ').' +
+      (out.sent_at ? ' Already sent ' + out.sent_at + '.' : ' Tap again to send.');
+  } else {
+    delete bcAsked[which];
+    $('bcout').textContent = b.textContent + ': sent to ' + out.devices + ' phones, ' + out.accepted + ' accepted' +
+      (out.errors.length ? ', errors: ' + out.errors.join(', ') : '') + '.';
+  }
+}));
 let commsuniOn = null;
 function drawCommsuni() {
   $('commsuni').textContent = commsuniOn == null ? 'CommsUni: …' : commsuniOn ? 'CommsUni: on' : 'CommsUni: OFF';

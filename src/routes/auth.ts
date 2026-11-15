@@ -389,6 +389,11 @@ auth.get('/me', async (c) => {
     free_month_open: await freeMonthOpen(c.env),
     // THIS CAMPAIGN'S, so a month from an earlier window leaves the card up.
     free_month_at: row.free_month_campaign === FREE_MONTH_CAMPAIGN ? (row.free_month_at ?? null) : null,
+    // 2.4.3: whether the server holds this account's "Count me in", so a phone
+    // that said yes before it was recorded sends it once; and the Settings
+    // switch for news and offers (null: never answered).
+    free_month_counted: (row as { free_month_counted_at?: string | null }).free_month_counted_at != null,
+    offers_push: (row as { offers_push?: number | null }).offers_push ?? null,
     // THE DATABASE'S ANSWER, not the token's. `requireVerified` reads the scope
     // baked into the session, which cannot change after it is issued — so an
     // account confirmed (or un-confirmed) since sign-in would otherwise never

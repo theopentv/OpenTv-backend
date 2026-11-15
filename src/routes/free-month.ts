@@ -60,11 +60,24 @@ export async function freeMonthOpen(env: Env): Promise<boolean> {
   return (await env.CACHE.get(FREE_MONTH_OPEN_KEY)) === '1';
 }
 
-/** The end of the free month: thirty days after whatever Plus is already granted, or after now. */
-export function freeMonthUntil(current: string | null, nowMs: number): string {
+/**
+ * BLACK FRIDAY 2026 (decided 15 Nov): one window for everybody instead of a
+ * 50% sale. Say yes until the end of 1 December anywhere on Earth (12:00 UTC
+ * on the 2nd is midnight in the last timezone); Plus runs to 1 January.
+ * 12:00 UTC on 1 January reads as 1 January in every timezone, so no phone
+ * shows the 31st or the 2nd.
+ */
+export const COUNT_IN_UNTIL = Date.parse('2026-12-02T12:00:00.000Z');
+export const FREE_MONTH_ENDS = '2027-01-01T12:00:00.000Z';
+
+/**
+ * The end of the free month: 1 January for everybody. A gift that already
+ * runs past it keeps the old rule, thirty days on its END: never shorter.
+ */
+export function freeMonthUntil(current: string | null, _nowMs: number): string {
   const cur = current ? Date.parse(current) : NaN;
-  const from = Number.isFinite(cur) && cur > nowMs ? cur : nowMs;
-  return new Date(from + FREE_MONTH_DAYS * 86_400_000).toISOString();
+  if (Number.isFinite(cur) && cur > Date.parse(FREE_MONTH_ENDS)) return new Date(cur + FREE_MONTH_DAYS * 86_400_000).toISOString();
+  return FREE_MONTH_ENDS;
 }
 
 /**
@@ -85,41 +98,54 @@ export async function subjectHash(env: Env, provider: string, subject: string): 
   return Buffer.from(new Uint8Array(mac)).toString('hex');
 }
 
-freeMonth.post('/me/free-month', requireAuth, async (c) => {
-  const db = c.env.DB;
-  const me = c.get('profileId');
+export type FreeMonthResult =
+  | { granted: true; plus_until: string | null; via?: 'store' }
+  | { granted: false; reason: 'closed' | 'claimed' | 'subscribed' | 'unauthenticated' };
+
+/**
+ * THE CLAIM, shared by the app's tap and the morning job that gives the month
+ * to everybody who said "Count me in" (`grantCountedIn`).
+ *
+ * AFTER THE WINDOW only a recorded yes is honoured: the phones that said yes
+ * before 2.4.3 kept it in their own meta and claim it at their next launch,
+ * which is why the claim stays open to 1 January for them and not for anyone
+ * new.
+ */
+export async function grantFreeMonth(env: Env, me: string, nowMs = Date.now()): Promise<FreeMonthResult> {
+  const db = env.DB;
   const row = await db
-    .prepare('SELECT is_plus, plus_until, free_month_at, free_month_campaign FROM profiles WHERE id = ? AND deleted_at IS NULL')
+    .prepare('SELECT is_plus, plus_until, free_month_at, free_month_campaign, free_month_counted_at FROM profiles WHERE id = ? AND deleted_at IS NULL')
     .bind(me)
     .first<{
       is_plus: number | null;
       plus_until: string | null;
       free_month_at: string | null;
       free_month_campaign: string | null;
+      free_month_counted_at: string | null;
     }>();
-  if (!row) return fail(c, 401, 'unauthenticated', 'No such profile.');
+  if (!row) return { granted: false, reason: 'unauthenticated' };
 
-  const noStore = { 'Cache-Control': 'no-store' };
   // Before anything else, and without spending the claim: switched back on,
   // the same person may still take their month.
-  if (!(await freeMonthOpen(c.env))) return c.json({ granted: false, reason: 'closed' }, 200, noStore);
-  if (row.free_month_campaign === FREE_MONTH_CAMPAIGN) return c.json({ granted: false, reason: 'claimed' }, 200, noStore);
+  if (!(await freeMonthOpen(env))) return { granted: false, reason: 'closed' };
+  if (nowMs >= Date.parse(FREE_MONTH_ENDS)) return { granted: false, reason: 'closed' };
+  if (nowMs > COUNT_IN_UNTIL && !row.free_month_counted_at) return { granted: false, reason: 'closed' };
+  if (row.free_month_campaign === FREE_MONTH_CAMPAIGN) return { granted: false, reason: 'claimed' };
   const paying = row.is_plus === 1;
 
   const ids = await db
     .prepare('SELECT provider, external_id FROM identities WHERE profile_id = ?')
     .bind(me)
     .all<{ provider: string; external_id: string }>();
-  const hashes = await Promise.all((ids.results ?? []).map((i) => subjectHash(c.env, `${FREE_MONTH_CAMPAIGN}:${i.provider}`, i.external_id)));
+  const hashes = await Promise.all((ids.results ?? []).map((i) => subjectHash(env, `${FREE_MONTH_CAMPAIGN}:${i.provider}`, i.external_id)));
   if (hashes.length > 0) {
     const seen = await db
       .prepare(`SELECT 1 AS n FROM free_month_claims WHERE subject_hash IN (${hashes.map(() => '?').join(',')}) LIMIT 1`)
       .bind(...hashes)
       .first<{ n: number }>();
-    if (seen) return c.json({ granted: false, reason: 'claimed' }, 200, noStore);
+    if (seen) return { granted: false, reason: 'claimed' };
   }
 
-  const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   // A payer's end date is the store's: `plus_until` stays as it is.
   const until = paying ? row.plus_until : freeMonthUntil(row.plus_until, nowMs);
@@ -140,17 +166,92 @@ freeMonth.post('/me/free-month', requireAuth, async (c) => {
       db.prepare('INSERT OR IGNORE INTO free_month_claims (subject_hash, claimed_at) VALUES (?, ?)').bind(h, nowIso),
     ),
   ]);
-  if (!results[0]?.meta.changes) return c.json({ granted: false, reason: 'claimed' }, 200, noStore);
+  if (!results[0]?.meta.changes) return { granted: false, reason: 'claimed' };
   if (paying) {
-    const store = await rcExtend(c.env, me, FREE_MONTH_DAYS);
-    if (store?.ok) return c.json({ granted: true, plus_until: store.expires, via: 'store' }, 200, noStore);
+    const store = await rcExtend(env, me, FREE_MONTH_DAYS);
+    if (store?.ok) return { granted: true, plus_until: store.expires, via: 'store' };
     await db.batch([
       db
         .prepare('UPDATE profiles SET free_month_at = ?, free_month_campaign = ? WHERE id = ?')
         .bind(row.free_month_at, row.free_month_campaign, me),
       ...hashes.map((h) => db.prepare('DELETE FROM free_month_claims WHERE subject_hash = ?').bind(h)),
     ]);
-    return c.json({ granted: false, reason: 'subscribed' }, 200, noStore);
+    return { granted: false, reason: 'subscribed' };
   }
-  return c.json({ granted: true, plus_until: until }, 200, noStore);
+  return { granted: true, plus_until: until };
+}
+
+freeMonth.post('/me/free-month', requireAuth, async (c) => {
+  const res = await grantFreeMonth(c.env, c.get('profileId'));
+  const noStore = { 'Cache-Control': 'no-store' };
+  if (!res.granted && res.reason === 'unauthenticated') return fail(c, 401, 'unauthenticated', 'No such profile.');
+  return c.json(res, 200, noStore);
 });
+
+/** The app languages a broadcast can be written in; anything else reads English. */
+export const OFFER_LANGS = ['en', 'ar', 'de', 'es', 'fr', 'it', 'pl', 'pt-BR', 'tr'] as const;
+const offerLang = (v: unknown): string | null =>
+  typeof v === 'string' && (OFFER_LANGS as readonly string[]).includes(v) ? v : null;
+
+/**
+ * "COUNT ME IN", RECORDED (2.4.3). The yes used to live only on the phone, so
+ * the server could not count it, could not give the month without the phone,
+ * and could not leave the person out of a reminder they no longer needed.
+ * Only before the window closes; the first yes is the one kept.
+ */
+freeMonth.post('/me/free-month/count-in', requireAuth, async (c) => {
+  const noStore = { 'Cache-Control': 'no-store' };
+  const nowMs = Date.now();
+  if (nowMs > COUNT_IN_UNTIL) return c.json({ counted: false, reason: 'closed' }, 200, noStore);
+  const body = (await c.req.json().catch(() => ({}))) as { lang?: unknown };
+  const res = await c.env.DB.prepare(
+    `UPDATE profiles SET free_month_counted_at = COALESCE(free_month_counted_at, ?), offers_lang = COALESCE(?, offers_lang)
+      WHERE id = ? AND deleted_at IS NULL AND free_month_campaign IS NOT ?`,
+  )
+    .bind(new Date(nowMs).toISOString(), offerLang(body.lang), c.get('profileId'), FREE_MONTH_CAMPAIGN)
+    .run();
+  if (!res.meta.changes) return c.json({ counted: false, reason: 'claimed' }, 200, noStore);
+  return c.json({ counted: true }, 200, noStore);
+});
+
+/**
+ * NEWS AND OFFERS FROM OPENTV, the Settings switch (2.4.3). Apple allows a
+ * promotional push only after an explicit yes (4.5.4), so this is the only
+ * thing that lets an iPhone receive one. The language rides along so the
+ * message arrives in the language the app is read in.
+ */
+freeMonth.put('/me/offers', requireAuth, async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { on?: unknown; lang?: unknown };
+  if (typeof body.on !== 'boolean') return fail(c, 400, 'invalid_body', 'on must be true or false');
+  await c.env.DB.prepare('UPDATE profiles SET offers_push = ?, offers_lang = COALESCE(?, offers_lang) WHERE id = ?')
+    .bind(body.on ? 1 : 0, offerLang(body.lang), c.get('profileId'))
+    .run();
+  return c.json({ on: body.on }, 200, { 'Cache-Control': 'no-store' });
+});
+
+/**
+ * THE MONTH FOR EVERYBODY WHO SAID YES, without waiting for their phone: run
+ * when the dashboard turns the switch on and by every morning's job after.
+ * Bounded per run, so a large list finishes over a few mornings rather than
+ * timing out in one.
+ */
+export async function grantCountedIn(env: Env, limit = 200): Promise<{ granted: number; tried: number }> {
+  if (!(await freeMonthOpen(env))) return { granted: 0, tried: 0 };
+  const rows = await env.DB.prepare(
+    `SELECT id FROM profiles
+      WHERE free_month_counted_at IS NOT NULL AND deleted_at IS NULL
+        AND (free_month_campaign IS NULL OR free_month_campaign <> ?)
+        AND (free_month_tried IS NULL OR free_month_tried < ?)
+      LIMIT ?`,
+  )
+    .bind(FREE_MONTH_CAMPAIGN, new Date().toISOString().slice(0, 10), limit)
+    .all<{ id: string }>();
+  let granted = 0;
+  const today = new Date().toISOString().slice(0, 10);
+  for (const r of rows.results ?? []) {
+    await env.DB.prepare('UPDATE profiles SET free_month_tried = ? WHERE id = ?').bind(today, r.id).run();
+    const res = await grantFreeMonth(env, r.id);
+    if (res.granted) granted++;
+  }
+  return { granted, tried: rows.results?.length ?? 0 };
+}

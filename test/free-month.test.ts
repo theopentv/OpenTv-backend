@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { call, freshDatabase, insertProfile, makeEnv, tokenFor } from './harness';
-import { FREE_MONTH_OPEN_KEY, freeMonthUntil } from '@/routes/free-month';
+import { COUNT_IN_UNTIL, FREE_MONTH_ENDS, FREE_MONTH_OPEN_KEY, freeMonthUntil, grantCountedIn } from '@/routes/free-month';
 import type { Env } from '@/env';
 import { sign } from '@/session';
 
@@ -28,12 +28,12 @@ const until = (raw: ReturnType<typeof freshDatabase>['raw'], id = 'p_me') =>
   (raw.prepare('SELECT plus_until FROM profiles WHERE id = ?').get(id) as { plus_until: string | null }).plus_until;
 
 describe('freeMonthUntil', () => {
-  it('starts today when nothing is granted, and adds to the end of a grant still running', () => {
-    const now = Date.parse('2026-10-27T00:00:00.000Z');
-    expect(freeMonthUntil(null, now)).toBe('2026-11-26T00:00:00.000Z');
-    expect(freeMonthUntil('2026-11-10T00:00:00.000Z', now)).toBe('2026-12-10T00:00:00.000Z');
-    // An expired grant starts from today, not from the past.
-    expect(freeMonthUntil('2026-01-01T00:00:00.000Z', now)).toBe('2026-11-26T00:00:00.000Z');
+  it('ends on 1 January for everybody, and adds thirty days to a gift that already runs past it', () => {
+    const now = Date.parse('2026-12-01T00:00:00.000Z');
+    expect(freeMonthUntil(null, now)).toBe(FREE_MONTH_ENDS);
+    expect(freeMonthUntil('2026-12-10T00:00:00.000Z', now)).toBe(FREE_MONTH_ENDS);
+    expect(freeMonthUntil('2026-01-01T00:00:00.000Z', now)).toBe(FREE_MONTH_ENDS);
+    expect(freeMonthUntil('2027-01-10T00:00:00.000Z', now)).toBe('2027-02-09T00:00:00.000Z');
   });
 });
 
@@ -287,5 +287,114 @@ describe('dashboard: free month stats', () => {
       { heard_from: 'reddit', n: 2 },
       { heard_from: 'store', n: 1 },
     ]);
+  });
+});
+
+describe('Black Friday 2026: the window', () => {
+  const at = (iso: string) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.parse(iso));
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it('records "Count me in" once, keeps the first time, and stops after 1 December', async () => {
+    at('2026-11-20T10:00:00.000Z');
+    const { raw, env } = await seed(false);
+    const token = await tokenFor(env, 'p_me');
+    expect((await call(env, 'POST', '/v1/me/free-month/count-in', { token, body: { lang: 'de' } })).json).toEqual({ counted: true });
+    at('2026-11-21T10:00:00.000Z');
+    await call(env, 'POST', '/v1/me/free-month/count-in', { token, body: { lang: 'xx' } });
+    const row = raw.prepare('SELECT free_month_counted_at, offers_lang FROM profiles WHERE id = ?').get('p_me') as Record<string, string>;
+    expect(row.free_month_counted_at).toBe('2026-11-20T10:00:00.000Z');
+    expect(row.offers_lang).toBe('de');
+    expect((await call(env, 'GET', '/v1/me', { token })).json.free_month_counted).toBe(true);
+    at(new Date(COUNT_IN_UNTIL + 1000).toISOString());
+    insertProfile(raw, 'p_late', 'late');
+    const late = await call(env, 'POST', '/v1/me/free-month/count-in', { token: await tokenFor(env, 'p_late') });
+    expect(late.json).toEqual({ counted: false, reason: 'closed' });
+  });
+
+  it('after 1 December gives the month only to somebody who said yes, and nothing from 1 January', async () => {
+    const { raw, env } = await seed();
+    raw.prepare("UPDATE profiles SET free_month_counted_at = '2026-11-20T00:00:00.000Z' WHERE id = 'p_me'").run();
+    insertProfile(raw, 'p_new', 'new');
+    at('2026-12-05T10:00:00.000Z');
+    expect((await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_new') })).json).toEqual({ granted: false, reason: 'closed' });
+    const mine = await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_me') });
+    expect(mine.json).toEqual({ granted: true, plus_until: FREE_MONTH_ENDS });
+    at('2027-01-01T13:00:00.000Z');
+    insertProfile(raw, 'p_jan', 'jan');
+    raw.prepare("UPDATE profiles SET free_month_counted_at = '2026-11-20T00:00:00.000Z' WHERE id = 'p_jan'").run();
+    expect((await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_jan') })).json.reason).toBe('closed');
+  });
+
+  it('on 1 December anybody may still take it, and it runs to 1 January', async () => {
+    at('2026-12-01T20:00:00.000Z');
+    const { env } = await seed();
+    const res = await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_me') });
+    expect(res.json).toEqual({ granted: true, plus_until: FREE_MONTH_ENDS });
+  });
+
+  it('the morning job gives the month to everybody who said yes, and nobody else, only while the switch is on', async () => {
+    at('2026-12-01T04:00:00.000Z');
+    const { raw, env } = await seed(false);
+    insertProfile(raw, 'p_no', 'no');
+    raw.prepare("UPDATE profiles SET free_month_counted_at = '2026-11-20T00:00:00.000Z' WHERE id = 'p_me'").run();
+    expect(await grantCountedIn(env)).toEqual({ granted: 0, tried: 0 });
+    await env.CACHE.put(FREE_MONTH_OPEN_KEY, '1');
+    expect(await grantCountedIn(env)).toEqual({ granted: 1, tried: 1 });
+    expect(until(raw)).toBe(FREE_MONTH_ENDS);
+    expect(until(raw, 'p_no')).toBeNull();
+    expect(await grantCountedIn(env)).toEqual({ granted: 0, tried: 0 });
+  });
+});
+
+describe('PUT /v1/me/offers', () => {
+  it('stores the yes or no and the language, and /v1/me reads it back', async () => {
+    const { raw, env } = await seed();
+    const token = await tokenFor(env, 'p_me');
+    expect((await call(env, 'GET', '/v1/me', { token })).json.offers_push).toBeNull();
+    await call(env, 'PUT', '/v1/me/offers', { token, body: { on: true, lang: 'ar' } });
+    expect((await call(env, 'GET', '/v1/me', { token })).json.offers_push).toBe(1);
+    expect((raw.prepare('SELECT offers_lang FROM profiles WHERE id = ?').get('p_me') as { offers_lang: string }).offers_lang).toBe('ar');
+    expect((await call(env, 'PUT', '/v1/me/offers', { token, body: { on: 'yes' } })).status).toBe(400);
+  });
+});
+
+describe('dashboard: the Black Friday messages', () => {
+  it('counts first, sends once, in each language, and the offer skips iPhones that never said yes and anybody who said yes to the month', async () => {
+    const { raw, as } = await adminEnv();
+    const tok = (t: string, id: string, platform: string) =>
+      raw.prepare("INSERT INTO push_tokens (token, profile_id, platform, created_at, last_seen_at) VALUES (?, ?, ?, '2026-11-01', '2026-11-01')").run(t, id, platform);
+    insertProfile(raw, 'p_and', 'and');
+    insertProfile(raw, 'p_ios', 'ios');
+    insertProfile(raw, 'p_iosyes', 'iosyes');
+    insertProfile(raw, 'p_in', 'in');
+    tok('t_and', 'p_and', 'android');
+    tok('t_ios', 'p_ios', 'ios');
+    tok('t_iosyes', 'p_iosyes', 'ios');
+    tok('t_in', 'p_in', 'android');
+    raw.prepare("UPDATE profiles SET offers_push = 1, offers_lang = 'ar' WHERE id = 'p_iosyes'").run();
+    raw.prepare("UPDATE profiles SET free_month_counted_at = '2026-11-20' WHERE id = 'p_in'").run();
+
+    const count = await as('POST', '/v1/admin/broadcast', { which: 'open' });
+    expect(count.json).toMatchObject({ accounts: 2, devices: 2, by_lang: { en: 1, ar: 1 }, sent_at: null });
+
+    const sent: { to: string; body: string }[][] = [];
+    vi.stubGlobal('fetch', async (_u: string, init: { body: string }) => {
+      const batch = JSON.parse(init.body) as { to: string; body: string }[];
+      sent.push(batch);
+      return new Response(JSON.stringify({ data: batch.map(() => ({ status: 'ok', id: 'x' })) }));
+    });
+    try {
+      const res = await as('POST', '/v1/admin/broadcast', { which: 'open', send: true });
+      expect(res.json).toMatchObject({ devices: 2, accepted: 2 });
+      expect(sent.flat().map((m) => m.to).sort()).toEqual(['t_and', 't_iosyes']);
+      expect(sent.flat().find((m) => m.to === 't_iosyes')!.body).toContain('الجمعة السوداء');
+      expect((await as('POST', '/v1/admin/broadcast', { which: 'open', send: true })).status).toBe(409);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect((await as('POST', '/v1/admin/broadcast', { which: 'nope' })).status).toBe(400);
   });
 });

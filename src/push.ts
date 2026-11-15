@@ -145,10 +145,27 @@ export async function sendPush(
  * WHERE A MESSAGE MAY OPEN — a closed list, so a push can point at a screen
  * that exists and never at anything else. The app keeps the same list.
  */
-export const MESSAGE_ROUTES = ['/cloud-backup', '/paywall', '/join', '/settings', '/sign-in?next=/cloud-backup', '/support'] as const;
+export const MESSAGE_ROUTES = ['/cloud-backup', '/paywall', '/join', '/settings', '/sign-in?next=/cloud-backup', '/support', '/profile'] as const;
 
 /** What happened to one push, for the dashboard: phones tried, accepted, and every error by name. */
 export type PushReport = { devices: number; accepted: number; delivered: number; errors: string[] };
+
+/**
+ * ONE MESSAGE TO MANY PHONES (2.4.3, the Black Friday broadcasts). Expo takes
+ * a hundred a request, so a few hundred accounts is a handful of fetches.
+ * Who is on the list is the caller's decision; this only delivers.
+ */
+export async function sendBroadcastPush(env: Env, tokens: string[], text: string, route: string | null): Promise<PushReport> {
+  const report: PushReport = { devices: tokens.length, accepted: 0, delivered: 0, errors: [] };
+  if (tokens.length === 0) return report;
+  const to = route && (MESSAGE_ROUTES as readonly string[]).includes(route) ? route : null;
+  try {
+    await deliver(env, tokens.map((token) => ({ token })), { title: 'OpenTV', body: text }, { kind: 'message', subjectId: null, handle: null, route: to }, report);
+  } catch (e) {
+    report.errors.push(String(e));
+  }
+  return report;
+}
 
 /**
  * A message from OpenTV to one person. RETURNS WHAT HAPPENED (12 Oct): it used

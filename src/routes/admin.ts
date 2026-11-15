@@ -5,7 +5,9 @@ import { Hono } from 'hono';
 import type { App, Env } from '@/env';
 import { fail } from '@/http';
 import { COMMSUNI_OFF_KEY, shareComment } from '@/routes/commsuni';
-import { FREE_MONTH_OPEN_KEY, freeMonthOpen } from '@/routes/free-month';
+import { FREE_MONTH_CAMPAIGN, FREE_MONTH_OPEN_KEY, freeMonthOpen, grantCountedIn } from '@/routes/free-month';
+import { BROADCASTS, BROADCAST_TEXT, OFFERS_ALLOWED_SQL, type Broadcast } from '@/broadcasts';
+import { sendBroadcastPush } from '@/push';
 import {
   constantTimeEqual,
   imageExtension,
@@ -398,9 +400,11 @@ admin.get('/admin/free-month', async (c) => {
      */
     db.prepare(
       `SELECT SUM(p.free_month_at IS NOT NULL) AS claimed,
-              SUM(p.free_month_at IS NOT NULL AND p.is_plus = 1) AS paying
+              SUM(p.free_month_at IS NOT NULL AND p.is_plus = 1) AS paying,
+              SUM(p.free_month_counted_at IS NOT NULL) AS counted,
+              SUM(p.free_month_campaign = ?) AS claimed_now
          FROM profiles p WHERE p.deleted_at IS NULL`,
-    ),
+    ).bind(FREE_MONTH_CAMPAIGN),
     db.prepare(
       `SELECT substr(free_month_at, 1, 10) AS day, COUNT(*) AS n FROM profiles
         WHERE deleted_at IS NULL AND free_month_at >= ? GROUP BY day ORDER BY day`,
@@ -416,6 +420,8 @@ admin.get('/admin/free-month', async (c) => {
       open: await freeMonthOpen(c.env),
       claimed: t.claimed ?? 0,
       paying: t.paying ?? 0,
+      counted: t.counted ?? 0,
+      claimed_now: t.claimed_now ?? 0,
       days: days?.results ?? [],
       heard_from: heard?.results ?? [],
     },
@@ -430,9 +436,61 @@ admin.post('/admin/free-month/open', async (c) => {
   }
   const body = (await c.req.json().catch(() => ({}))) as { open?: unknown };
   if (typeof body.open !== 'boolean') return fail(c, 400, 'invalid_body', 'open must be true or false');
-  if (body.open) await c.env.CACHE.put(FREE_MONTH_OPEN_KEY, '1');
-  else await c.env.CACHE.delete(FREE_MONTH_OPEN_KEY);
+  if (body.open) {
+    await c.env.CACHE.put(FREE_MONTH_OPEN_KEY, '1');
+    // Everybody who said "Count me in" gets the month now, not at their next launch.
+    c.executionCtx.waitUntil(grantCountedIn(c.env).then(() => undefined).catch(() => {}));
+  } else await c.env.CACHE.delete(FREE_MONTH_OPEN_KEY);
   return c.json({ open: body.open }, 200, { 'Cache-Control': 'no-store' });
+});
+
+/** Who a broadcast reaches: the live tokens, by language. See broadcasts.ts. */
+function broadcastAudience(db: D1Database, which: Broadcast) {
+  const who =
+    which === 'started'
+      ? 'p.free_month_campaign = ?'
+      : `${OFFERS_ALLOWED_SQL} AND p.free_month_counted_at IS NULL AND (p.free_month_campaign IS NULL OR p.free_month_campaign <> ?)`;
+  return db
+    .prepare(
+      `SELECT t.token, COALESCE(p.offers_lang, 'en') AS lang, p.id AS profile_id FROM push_tokens t
+         JOIN profiles p ON p.id = t.profile_id
+        WHERE t.disabled_at IS NULL AND p.deleted_at IS NULL AND ${who}`,
+    )
+    .bind(FREE_MONTH_CAMPAIGN)
+    .all<{ token: string; lang: string; profile_id: string }>();
+}
+
+/**
+ * POST /v1/admin/broadcast {which, send} — the Black Friday messages (2.4.3).
+ * Without `send: true` it only counts, so the dashboard shows who would get
+ * it before anything rings. ONCE EACH: a second send is refused, because a
+ * double-tap would ring every phone twice.
+ */
+admin.post('/admin/broadcast', async (c) => {
+  if (!(await valid(c.env, cookieFrom(c.req.header('Cookie')), Date.now()))) {
+    return fail(c, 401, 'unauthenticated', 'Sign in first.');
+  }
+  const body = (await c.req.json().catch(() => ({}))) as { which?: unknown; send?: unknown };
+  const which = body.which as Broadcast;
+  if (!(BROADCASTS as readonly string[]).includes(which)) return fail(c, 400, 'invalid_body', `which must be one of ${BROADCASTS.join(', ')}`);
+  const sentKey = `broadcast:${FREE_MONTH_CAMPAIGN}:${which}`;
+  const sentAt = await c.env.CACHE.get(sentKey);
+  const rows = (await broadcastAudience(c.env.DB, which)).results ?? [];
+  const byLang: Record<string, string[]> = {};
+  for (const r of rows) (byLang[r.lang in BROADCAST_TEXT[which] ? r.lang : 'en'] ??= []).push(r.token);
+  const accounts = new Set(rows.map((r) => r.profile_id)).size;
+  const counts = Object.fromEntries(Object.entries(byLang).map(([l, t]) => [l, t.length]));
+  if (body.send !== true) return c.json({ which, accounts, devices: rows.length, by_lang: counts, sent_at: sentAt }, 200, { 'Cache-Control': 'no-store' });
+  if (sentAt) return fail(c, 409, 'forbidden', `Already sent at ${sentAt}.`);
+  await c.env.CACHE.put(sentKey, new Date().toISOString());
+  let accepted = 0;
+  const errors: string[] = [];
+  for (const [lang, tokens] of Object.entries(byLang)) {
+    const r = await sendBroadcastPush(c.env, tokens, BROADCAST_TEXT[which][lang]!, '/profile');
+    accepted += r.accepted;
+    errors.push(...r.errors);
+  }
+  return c.json({ which, accounts, devices: rows.length, accepted, errors: errors.slice(0, 20) }, 200, { 'Cache-Control': 'no-store' });
 });
 
 // The seasonal event — see EVENT_KEY in links.ts. One at a time, or none.

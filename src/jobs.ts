@@ -1,3 +1,4 @@
+import { grantCountedIn } from '@/routes/free-month';
 import type { Env } from '@/env';
 import { mergeEmotionCounts } from '@/pure';
 import { rcSaysPlus, setPlus } from '@/routes/rc';
@@ -581,6 +582,9 @@ export async function runMaintenance(env: Env): Promise<void> {
   const purge = await step('purgeSoftDeleted', () => purgeSoftDeleted(db, env));
   const plus = await step('reconcilePlusWithRevenueCat', () => reconcilePlusWithRevenueCat(env));
   await step('backupTimesFromStorage', () => backupTimesFromStorage(env));
+  // Black Friday 2026: the month for everybody who said "Count me in" and has
+  // not opened the app since the switch went on. Nothing while it is off.
+  await step('grantCountedIn', () => grantCountedIn(env));
   // Empty on purpose: the mechanism is proven, the mapping source is deferred
   // until the TheTVDB licence is settled (Step 5c, "Decision deferred").
   const migrated = await step('migrateTitleThreads', () => migrateTitleThreads(db, []));
