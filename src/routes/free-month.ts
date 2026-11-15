@@ -70,13 +70,16 @@ export async function freeMonthOpen(env: Env): Promise<boolean> {
 export const FREE_MONTH_ENDS = '2027-01-01T12:00:00.000Z';
 
 /**
- * The end of the free month: 1 January for everybody. A gift that already
- * runs past it keeps the old rule, thirty days on its END: never shorter.
+ * The end of the free month: 1 January, or thirty days after it is taken,
+ * WHICHEVER IS LATER (15 Nov). The card in 2.4.2 promised "30 days", and
+ * somebody taking it on 20 December must not get eleven. Thirty days count
+ * from the end of a gift still running: never shorter.
  */
-export function freeMonthUntil(current: string | null, _nowMs: number): string {
+export function freeMonthUntil(current: string | null, nowMs: number): string {
   const cur = current ? Date.parse(current) : NaN;
-  if (Number.isFinite(cur) && cur > Date.parse(FREE_MONTH_ENDS)) return new Date(cur + FREE_MONTH_DAYS * 86_400_000).toISOString();
-  return FREE_MONTH_ENDS;
+  const from = Number.isFinite(cur) && cur > nowMs ? cur : nowMs;
+  const thirty = from + FREE_MONTH_DAYS * 86_400_000;
+  return thirty > Date.parse(FREE_MONTH_ENDS) ? new Date(thirty).toISOString() : FREE_MONTH_ENDS;
 }
 
 /**

@@ -28,12 +28,12 @@ const until = (raw: ReturnType<typeof freshDatabase>['raw'], id = 'p_me') =>
   (raw.prepare('SELECT plus_until FROM profiles WHERE id = ?').get(id) as { plus_until: string | null }).plus_until;
 
 describe('freeMonthUntil', () => {
-  it('ends on 1 January for everybody, and adds thirty days to a gift that already runs past it', () => {
-    const now = Date.parse('2026-12-01T00:00:00.000Z');
-    expect(freeMonthUntil(null, now)).toBe(FREE_MONTH_ENDS);
-    expect(freeMonthUntil('2026-12-10T00:00:00.000Z', now)).toBe(FREE_MONTH_ENDS);
-    expect(freeMonthUntil('2026-01-01T00:00:00.000Z', now)).toBe(FREE_MONTH_ENDS);
-    expect(freeMonthUntil('2027-01-10T00:00:00.000Z', now)).toBe('2027-02-09T00:00:00.000Z');
+  it('ends on 1 January, or thirty days after it is taken if that is later, counted from a gift still running', () => {
+    const dec1 = Date.parse('2026-12-01T00:00:00.000Z');
+    expect(freeMonthUntil(null, dec1)).toBe(FREE_MONTH_ENDS);
+    expect(freeMonthUntil(null, Date.parse('2026-12-20T00:00:00.000Z'))).toBe('2027-01-19T00:00:00.000Z');
+    expect(freeMonthUntil('2026-01-01T00:00:00.000Z', dec1)).toBe(FREE_MONTH_ENDS);
+    expect(freeMonthUntil('2026-12-10T00:00:00.000Z', dec1)).toBe('2027-01-09T00:00:00.000Z');
   });
 });
 
@@ -313,7 +313,7 @@ describe('Black Friday 2026: the window', () => {
   it('is open to anybody for as long as the switch is on, and to nobody from 1 January', async () => {
     const { raw, env } = await seed();
     at('2026-12-20T10:00:00.000Z');
-    expect((await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_me') })).json).toEqual({ granted: true, plus_until: FREE_MONTH_ENDS });
+    expect((await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_me') })).json).toEqual({ granted: true, plus_until: '2027-01-19T10:00:00.000Z' });
     await env.CACHE.delete(FREE_MONTH_OPEN_KEY);
     insertProfile(raw, 'p_off', 'off');
     expect((await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_off') })).json.reason).toBe('closed');
