@@ -682,30 +682,34 @@ sharedLists.put('/shared-lists/:id/items/:itemId/position', requireAuth, async (
    * longer says. Only ever the caller's own row — `member_id` is the session,
    * never the body.
    */
-  const now = new Date().toISOString();
-  if (target.kind === 'together') {
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `INSERT OR REPLACE INTO shared_list_positions (item_id, member_id, season, episode, updated_at)
-         VALUES (?, ?, ?, ?, ?)`,
-      ).bind(itemId, me, season, episode, now),
-      c.env.DB.prepare('UPDATE shared_list_members SET tracking = 1 WHERE list_id = ? AND member_id = ?').bind(id, me),
-    ]);
-    return c.json({ ok: true });
-  }
   /*
    * CONDITIONAL, NOT CHECKED-THEN-WRITTEN: the opt-in is re-read by the write
    * itself, so turning it off on another device between the read above and
    * this line still stores nothing (the off batch has already deleted, and
    * this must not put a row back).
    */
-  const res = await c.env.DB.prepare(
+  const write = c.env.DB.prepare(
     `INSERT OR REPLACE INTO shared_list_positions (item_id, member_id, season, episode, updated_at)
      SELECT ?, ?, ?, ?, ?
       WHERE EXISTS (SELECT 1 FROM shared_list_members WHERE list_id = ? AND member_id = ? AND tracking = 1)`,
-  )
-    .bind(itemId, me, season, episode, now, id, me)
-    .run();
+  ).bind(itemId, me, season, episode, new Date().toISOString(), id, me);
+  if (target.kind === 'together') {
+    /*
+     * An old phone sending opts in an UNASKED member (E9) — never one who said
+     * no on a new phone (0 stays 0). That one is answered ok with nothing
+     * stored: an old phone can do nothing with an error but retry it on every
+     * tick, and its stamp ends the retries.
+     */
+    await c.env.DB.batch([
+      c.env.DB.prepare('UPDATE shared_list_members SET tracking = 1 WHERE list_id = ? AND member_id = ? AND tracking IS NULL').bind(
+        id,
+        me,
+      ),
+      write,
+    ]);
+    return c.json({ ok: true });
+  }
+  const res = await write.run();
   if ((res.meta.changes ?? 0) === 0) {
     return fail(c, 403, 'tracking_off', 'Turn on "Show which episode I\'m on" first.');
   }
@@ -769,14 +773,15 @@ sharedLists.put('/shared-lists/:id/mark-together', requireAuth, async (c) => {
 
   /*
    * Only ever the caller's own row — `member_id` is the session, never the body.
-   * On a together this also opts the caller in, as a position PUT does (E9): a
-   * 2.4.3 phone has no other switch, and one that joined but has not ticked an
-   * episode yet would otherwise turn this on and read it back off. New phones
+   * On a together this also opts an UNASKED caller in (never one who said no),
+   * as a position PUT does (E9): a 2.4.2 phone has no other switch, and one
+   * that joined but has not ticked an episode yet would otherwise turn this on
+   * and read it back off. New phones
    * show the switch only once tracking is on, so it never reaches them.
    */
   await c.env.DB.prepare(
     `UPDATE shared_list_members SET mark_together = ?,
-            tracking = CASE WHEN ? = 'together' THEN 1 ELSE tracking END
+            tracking = CASE WHEN ? = 'together' AND tracking IS NULL THEN 1 ELSE tracking END
       WHERE list_id = ? AND member_id = ?`,
   )
     .bind(on ? 1 : 0, membership.kind, id, me)

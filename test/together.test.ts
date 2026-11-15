@@ -224,8 +224,8 @@ describe('positions', () => {
     expect((await put(env, owner, plain.json.id, plainItem, { season: 1, episode: 1 })).status).toBe(200);
   });
 
-  it('a together opts its members in by sending, as a 2.4.3 phone does (E9)', async () => {
-    const { env, owner, friend } = await world();
+  it('a together opts an unasked member in by sending, as a 2.4.2 phone does (E9); never an explicit no', async () => {
+    const { env, raw, owner, friend } = await world();
     const { id, invite_code, itemId } = await startTogether(env, owner);
     const tracking = async () =>
       Object.fromEntries(
@@ -237,11 +237,15 @@ describe('positions', () => {
     expect(await tracking()).toEqual({ p_owner: true, p_friend: null });
     await put(env, friend, id, itemId, { season: 1, episode: 1 });
     expect((await tracking()).p_friend).toBe(true);
-    // Turned off on a new phone, a 2.4.3 phone's next tick turns it back on — documented, not a bug.
+    // Turned off on a new phone, an old phone's tick or switch never turns it back
+    // on: only an unasked (NULL) member is opted in by sending. The old phone is
+    // answered ok (it can do nothing with an error but retry) and nothing is stored.
     await call(env, 'PUT', `/v1/shared-lists/${id}/tracking`, { token: friend, body: { on: false } });
     expect((await tracking()).p_friend).toBe(false);
-    expect((await put(env, friend, id, itemId, { season: 1, episode: 2 })).status).toBe(200);
-    expect((await tracking()).p_friend).toBe(true);
+    expect((await put(env, friend, id, itemId, { season: 1, episode: 2 })).json).toEqual({ ok: true });
+    expect((await call(env, 'PUT', `/v1/shared-lists/${id}/mark-together`, { token: friend, body: { on: true } })).status).toBe(200);
+    expect((await tracking()).p_friend).toBe(false);
+    expect(raw.prepare("SELECT COUNT(*) AS n FROM shared_list_positions WHERE member_id = 'p_friend'").get()).toEqual({ n: 0 });
   });
 
   it('a visitor sees the together and who is in it, never where anybody is', async () => {
