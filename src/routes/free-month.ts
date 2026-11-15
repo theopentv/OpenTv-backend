@@ -61,13 +61,12 @@ export async function freeMonthOpen(env: Env): Promise<boolean> {
 }
 
 /**
- * BLACK FRIDAY 2026 (decided 15 Nov): one window for everybody instead of a
- * 50% sale. Say yes until the end of 1 December anywhere on Earth (12:00 UTC
- * on the 2nd is midnight in the last timezone); Plus runs to 1 January.
+ * BLACK FRIDAY 2026 (decided 15 Nov): the free month instead of a 50% sale.
+ * Plus runs to 1 January for everybody; WHEN PEOPLE MAY STILL TAKE IT is the
+ * dashboard's switch and nothing else (Mahmood: "it depends on me").
  * 12:00 UTC on 1 January reads as 1 January in every timezone, so no phone
  * shows the 31st or the 2nd.
  */
-export const COUNT_IN_UNTIL = Date.parse('2026-12-02T12:00:00.000Z');
 export const FREE_MONTH_ENDS = '2027-01-01T12:00:00.000Z';
 
 /**
@@ -106,10 +105,8 @@ export type FreeMonthResult =
  * THE CLAIM, shared by the app's tap and the morning job that gives the month
  * to everybody who said "Count me in" (`grantCountedIn`).
  *
- * AFTER THE WINDOW only a recorded yes is honoured: the phones that said yes
- * before 2.4.3 kept it in their own meta and claim it at their next launch,
- * which is why the claim stays open to 1 January for them and not for anyone
- * new.
+ * Open while the dashboard's switch is on, and never from 1 January: a month
+ * ending on a date already past would be nothing.
  */
 export async function grantFreeMonth(env: Env, me: string, nowMs = Date.now()): Promise<FreeMonthResult> {
   const db = env.DB;
@@ -129,7 +126,6 @@ export async function grantFreeMonth(env: Env, me: string, nowMs = Date.now()): 
   // the same person may still take their month.
   if (!(await freeMonthOpen(env))) return { granted: false, reason: 'closed' };
   if (nowMs >= Date.parse(FREE_MONTH_ENDS)) return { granted: false, reason: 'closed' };
-  if (nowMs > COUNT_IN_UNTIL && !row.free_month_counted_at) return { granted: false, reason: 'closed' };
   if (row.free_month_campaign === FREE_MONTH_CAMPAIGN) return { granted: false, reason: 'claimed' };
   const paying = row.is_plus === 1;
 
@@ -197,12 +193,11 @@ const offerLang = (v: unknown): string | null =>
  * "COUNT ME IN", RECORDED (2.4.3). The yes used to live only on the phone, so
  * the server could not count it, could not give the month without the phone,
  * and could not leave the person out of a reminder they no longer needed.
- * Only before the window closes; the first yes is the one kept.
+ * The first yes is the one kept.
  */
 freeMonth.post('/me/free-month/count-in', requireAuth, async (c) => {
   const noStore = { 'Cache-Control': 'no-store' };
   const nowMs = Date.now();
-  if (nowMs > COUNT_IN_UNTIL) return c.json({ counted: false, reason: 'closed' }, 200, noStore);
   const body = (await c.req.json().catch(() => ({}))) as { lang?: unknown };
   const res = await c.env.DB.prepare(
     `UPDATE profiles SET free_month_counted_at = COALESCE(free_month_counted_at, ?), offers_lang = COALESCE(?, offers_lang)

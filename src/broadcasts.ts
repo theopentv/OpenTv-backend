@@ -1,7 +1,7 @@
 /**
  * BLACK FRIDAY 2026: THE THREE MESSAGES (2.4.3), in every app language.
  *
- * `open` (27 Nov) and `last` (1 Dec) are promotional: they go only to accounts
+ * `open` (27 Nov) and `last` (1 Dec, "take it now") are promotional: they go only to accounts
  * that may receive offers (see `offersAllowed`) and that have not already said
  * yes or taken the month. `started` (1 Dec) is the month somebody asked for
  * arriving, so it goes to everybody who said yes or took it, offers or not.
@@ -11,26 +11,26 @@ export type Broadcast = (typeof BROADCASTS)[number];
 
 export const BROADCAST_TEXT: Record<Broadcast, Record<string, string>> = {
   open: {
-    en: 'Black Friday at OpenTV: a free month of Plus, 1 December to 1 January. No card, nothing renews. Say yes in your Profile before the end of 1 December.',
-    ar: 'الجمعة السوداء في OpenTV: شهر Plus مجانًا، من 1 ديسمبر حتى 1 يناير. بدون بطاقة، ولا يتجدد شيء. وافق من ملفك الشخصي قبل نهاية 1 ديسمبر.',
-    de: 'Black Friday bei OpenTV: ein Gratismonat Plus, vom 1. Dezember bis 1. Januar. Keine Karte, nichts verlängert sich. Sag bis Ende 1. Dezember in deinem Profil zu.',
-    es: 'Black Friday en OpenTV: un mes gratis de Plus, del 1 de diciembre al 1 de enero. Sin tarjeta y sin renovaciones. Apúntate en tu perfil antes de que acabe el 1 de diciembre.',
-    fr: 'Black Friday chez OpenTV : un mois de Plus offert, du 1er décembre au 1er janvier. Sans carte, rien ne se renouvelle. Dites oui depuis votre profil avant la fin du 1er décembre.',
-    it: 'Black Friday su OpenTV: un mese di Plus gratis, dal 1° dicembre al 1° gennaio. Niente carta, nessun rinnovo. Aderisci dal tuo profilo entro la fine del 1° dicembre.',
-    pl: 'Black Friday w OpenTV: darmowy miesiąc Plus, od 1 grudnia do 1 stycznia. Bez karty i bez odnowień. Zapisz się w swoim profilu do końca 1 grudnia.',
-    'pt-BR': 'Black Friday no OpenTV: um mês de Plus grátis, de 1º de dezembro a 1º de janeiro. Sem cartão, nada é renovado. Confirme no seu perfil até o fim de 1º de dezembro.',
-    tr: "OpenTV'de Black Friday: 1 Aralık'tan 1 Ocak'a kadar bir ay ücretsiz Plus. Kart yok, yenileme yok. 1 Aralık bitmeden profilinden katıl.",
+    en: 'Black Friday at OpenTV: a free month of Plus, 1 December to 1 January. No card, nothing renews. Say yes in your Profile.',
+    ar: 'الجمعة السوداء في OpenTV: شهر Plus مجانًا، من 1 ديسمبر حتى 1 يناير. بدون بطاقة، ولا يتجدد شيء. وافق من ملفك الشخصي.',
+    de: 'Black Friday bei OpenTV: ein Gratismonat Plus, vom 1. Dezember bis 1. Januar. Keine Karte, nichts verlängert sich. Sag in deinem Profil zu.',
+    es: 'Black Friday en OpenTV: un mes gratis de Plus, del 1 de diciembre al 1 de enero. Sin tarjeta y sin renovaciones. Apúntate en tu perfil.',
+    fr: 'Black Friday chez OpenTV : un mois de Plus offert, du 1er décembre au 1er janvier. Sans carte, rien ne se renouvelle. Dites oui depuis votre profil.',
+    it: 'Black Friday su OpenTV: un mese di Plus gratis, dal 1° dicembre al 1° gennaio. Niente carta, nessun rinnovo. Aderisci dal tuo profilo.',
+    pl: 'Black Friday w OpenTV: darmowy miesiąc Plus, od 1 grudnia do 1 stycznia. Bez karty i bez odnowień. Zapisz się w swoim profilu.',
+    'pt-BR': 'Black Friday no OpenTV: um mês de Plus grátis, de 1º de dezembro a 1º de janeiro. Sem cartão, nada é renovado. Confirme no seu perfil.',
+    tr: "OpenTV'de Black Friday: 1 Aralık'tan 1 Ocak'a kadar bir ay ücretsiz Plus. Kart yok, yenileme yok. Profilinden katıl.",
   },
   last: {
-    en: 'Last day: take your free month of Plus in your Profile today. It runs until 1 January, with no card and nothing to cancel.',
-    ar: 'اليوم الأخير: خذ شهر Plus المجاني من ملفك الشخصي اليوم. يستمر حتى 1 يناير، بدون بطاقة ولا شيء لإلغائه.',
-    de: 'Letzter Tag: Hol dir heute in deinem Profil deinen Gratismonat Plus. Er läuft bis 1. Januar, ohne Karte und ohne Kündigen.',
-    es: 'Último día: consigue hoy tu mes gratis de Plus en tu perfil. Dura hasta el 1 de enero, sin tarjeta y sin nada que cancelar.',
-    fr: "Dernier jour : prenez aujourd'hui votre mois de Plus offert depuis votre profil. Il dure jusqu'au 1er janvier, sans carte et sans rien à résilier.",
-    it: 'Ultimo giorno: prendi oggi il tuo mese di Plus gratis dal profilo. Dura fino al 1° gennaio, senza carta e senza nulla da disdire.',
-    pl: 'Ostatni dzień: odbierz dziś darmowy miesiąc Plus w swoim profilu. Trwa do 1 stycznia, bez karty i bez anulowania.',
-    'pt-BR': 'Último dia: pegue hoje seu mês de Plus grátis no seu perfil. Vale até 1º de janeiro, sem cartão e sem nada para cancelar.',
-    tr: "Son gün: Ücretsiz Plus ayını bugün profilinden al. 1 Ocak'a kadar sürer, kart yok, iptal edilecek bir şey yok.",
+    en: 'From today, Plus is free until 1 January. Take your month in your Profile: no card, nothing to cancel.',
+    ar: 'من اليوم، Plus مجاني حتى 1 يناير. خذ شهرك من ملفك الشخصي: بدون بطاقة، ولا شيء لإلغائه.',
+    de: 'Ab heute ist Plus bis 1. Januar gratis. Hol dir deinen Monat in deinem Profil: keine Karte, nichts zu kündigen.',
+    es: 'Desde hoy, Plus es gratis hasta el 1 de enero. Consigue tu mes en tu perfil: sin tarjeta y sin nada que cancelar.',
+    fr: "Dès aujourd'hui, Plus est offert jusqu'au 1er janvier. Prenez votre mois depuis votre profil : sans carte, rien à résilier.",
+    it: 'Da oggi Plus è gratis fino al 1° gennaio. Prendi il tuo mese dal profilo: niente carta, nulla da disdire.',
+    pl: 'Od dziś Plus jest za darmo do 1 stycznia. Odbierz swój miesiąc w profilu: bez karty i bez anulowania.',
+    'pt-BR': 'A partir de hoje, o Plus é grátis até 1º de janeiro. Pegue seu mês no seu perfil: sem cartão, nada para cancelar.',
+    tr: "Bugünden itibaren Plus 1 Ocak'a kadar ücretsiz. Ayını profilinden al: kart yok, iptal edilecek bir şey yok.",
   },
   started: {
     en: 'Your free month of Plus is here. Every Plus feature is yours until 1 January. Enjoy it!',

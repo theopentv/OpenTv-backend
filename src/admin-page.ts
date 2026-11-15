@@ -308,8 +308,8 @@ export const ADMIN_PAGE = `<!doctype html>
     <!-- THE SWITCH IS THE OFFER. Off: the app stops asking and the server
          refuses with 'closed'. A phone with no account cannot hear it (it never
          talks to this server), so its invitation card stays until it signs in. -->
-    <p class="note">Black Friday 2026: say yes until the end of 1 December, Plus until 1 January, once per person
-       (an account is required). Turning it on gives the month to everybody who already said yes.</p>
+    <p class="note">Black Friday 2026: Plus until 1 January, once per person (an account is required). People can take it
+       while the switch is on; turning it off ends that. Turning it on gives the month to everybody who already said yes.</p>
     <div class="acts">
       <button class="ghost" id="fmopen">Free month: …</button>
     </div>
@@ -317,10 +317,10 @@ export const ADMIN_PAGE = `<!doctype html>
     <p class="note" id="fmdays"></p>
     <p class="note" id="fmheard"></p>
     <p class="note">Messages, once each. The first tap counts who would get it; the second sends.
-       27 Nov and 1 Dec ones skip anybody who already said yes, and iPhones that never allowed offers.</p>
+       "Black Friday" and "take it now" skip anybody who already said yes, and iPhones that never allowed offers.</p>
     <div class="acts">
       <button class="ghost" data-bc="open">27 Nov: Black Friday</button>
-      <button class="ghost" data-bc="last">1 Dec: last day</button>
+      <button class="ghost" data-bc="last">1 Dec: take it now</button>
       <button class="ghost" data-bc="started">1 Dec: Plus is here</button>
     </div>
     <p class="note" id="bcout"></p>

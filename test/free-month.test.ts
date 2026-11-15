@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { call, freshDatabase, insertProfile, makeEnv, tokenFor } from './harness';
-import { COUNT_IN_UNTIL, FREE_MONTH_ENDS, FREE_MONTH_OPEN_KEY, freeMonthUntil, grantCountedIn } from '@/routes/free-month';
+import { FREE_MONTH_ENDS, FREE_MONTH_OPEN_KEY, freeMonthUntil, grantCountedIn } from '@/routes/free-month';
 import type { Env } from '@/env';
 import { sign } from '@/session';
 
@@ -297,7 +297,7 @@ describe('Black Friday 2026: the window', () => {
   };
   afterEach(() => vi.useRealTimers());
 
-  it('records "Count me in" once, keeps the first time, and stops after 1 December', async () => {
+  it('records "Count me in" once, keeps the first time and the language', async () => {
     at('2026-11-20T10:00:00.000Z');
     const { raw, env } = await seed(false);
     const token = await tokenFor(env, 'p_me');
@@ -308,23 +308,18 @@ describe('Black Friday 2026: the window', () => {
     expect(row.free_month_counted_at).toBe('2026-11-20T10:00:00.000Z');
     expect(row.offers_lang).toBe('de');
     expect((await call(env, 'GET', '/v1/me', { token })).json.free_month_counted).toBe(true);
-    at(new Date(COUNT_IN_UNTIL + 1000).toISOString());
-    insertProfile(raw, 'p_late', 'late');
-    const late = await call(env, 'POST', '/v1/me/free-month/count-in', { token: await tokenFor(env, 'p_late') });
-    expect(late.json).toEqual({ counted: false, reason: 'closed' });
   });
 
-  it('after 1 December gives the month only to somebody who said yes, and nothing from 1 January', async () => {
+  it('is open to anybody for as long as the switch is on, and to nobody from 1 January', async () => {
     const { raw, env } = await seed();
-    raw.prepare("UPDATE profiles SET free_month_counted_at = '2026-11-20T00:00:00.000Z' WHERE id = 'p_me'").run();
-    insertProfile(raw, 'p_new', 'new');
-    at('2026-12-05T10:00:00.000Z');
-    expect((await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_new') })).json).toEqual({ granted: false, reason: 'closed' });
-    const mine = await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_me') });
-    expect(mine.json).toEqual({ granted: true, plus_until: FREE_MONTH_ENDS });
+    at('2026-12-20T10:00:00.000Z');
+    expect((await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_me') })).json).toEqual({ granted: true, plus_until: FREE_MONTH_ENDS });
+    await env.CACHE.delete(FREE_MONTH_OPEN_KEY);
+    insertProfile(raw, 'p_off', 'off');
+    expect((await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_off') })).json.reason).toBe('closed');
+    await env.CACHE.put(FREE_MONTH_OPEN_KEY, '1');
     at('2027-01-01T13:00:00.000Z');
     insertProfile(raw, 'p_jan', 'jan');
-    raw.prepare("UPDATE profiles SET free_month_counted_at = '2026-11-20T00:00:00.000Z' WHERE id = 'p_jan'").run();
     expect((await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_jan') })).json.reason).toBe('closed');
   });
 
