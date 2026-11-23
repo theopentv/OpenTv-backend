@@ -102,7 +102,7 @@ describe('POST /v1/me/free-month', () => {
         );
       }
       expect(url).toContain('/subscriptions/77/extend');
-      expect(JSON.parse(String(init.body))).toMatchObject({ extend_by_days: 30 });
+      expect(JSON.parse(String(init.body))).toMatchObject({ extend_by_days: 32 });
       return new Response(JSON.stringify({ subscriber: { entitlements }, message: 'two extensions a year' }), { status: extendStatus });
     });
 
@@ -316,17 +316,19 @@ describe('Black Friday 2026: the window', () => {
     expect((await call(env, 'GET', '/v1/me', { token })).json.free_month_counted).toBe(true);
   });
 
-  it('is open to anybody for as long as the switch is on, and to nobody from 1 January', async () => {
+  it('is open while the switch is on, and closes by itself once 1 December is over everywhere', async () => {
     const { raw, env } = await seed();
-    at('2026-12-20T10:00:00.000Z');
-    expect((await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_me') })).json).toEqual({ granted: true, plus_until: '2027-01-19T10:00:00.000Z' });
-    await env.CACHE.delete(FREE_MONTH_OPEN_KEY);
+    at('2026-12-02T11:59:00.000Z');
+    expect((await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_me') })).json).toEqual({ granted: true, plus_until: FREE_MONTH_ENDS });
     insertProfile(raw, 'p_off', 'off');
+    await env.CACHE.delete(FREE_MONTH_OPEN_KEY);
     expect((await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_off') })).json.reason).toBe('closed');
     await env.CACHE.put(FREE_MONTH_OPEN_KEY, '1');
-    at('2027-01-01T00:00:00.000Z');
-    insertProfile(raw, 'p_jan', 'jan');
-    expect((await call(env, 'POST', '/v1/me/free-month', { token: await tokenFor(env, 'p_jan') })).json.reason).toBe('closed');
+    at('2026-12-02T12:00:00.000Z');
+    insertProfile(raw, 'p_late', 'late');
+    const late = await tokenFor(env, 'p_late');
+    expect((await call(env, 'POST', '/v1/me/free-month', { token: late })).json.reason).toBe('closed');
+    expect((await call(env, 'GET', '/v1/me', { token: late })).json).toMatchObject({ free_month_open: false, free_month_ended: true });
   });
 
   it('on 1 December anybody may still take it, and it runs to 1 January', async () => {

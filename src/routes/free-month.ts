@@ -42,6 +42,14 @@ import { rcExtend } from '@/routes/rc';
 export const freeMonth = new Hono<App>();
 
 export const FREE_MONTH_DAYS = 30;
+/**
+ * A PAYER'S RENEWAL MOVES 32 DAYS, not 30 (24 Nov, Mahmood). Their December is
+ * the month after the one they paid for, so the next charge should land on the
+ * same date in January or later: 30 days from 23 Dec is 22 Jan, which reads as
+ * a month short-changed. 32 covers a 31-day month plus the day a renewal near
+ * midnight UTC shows as the next date in Baghdad.
+ */
+export const PAYER_EXTEND_DAYS = 32;
 
 // ponytail: a constant, so a new campaign is a deploy. Move it to KV beside the
 // switch once campaigns come more often than releases.
@@ -65,10 +73,12 @@ export const FREE_MONTH_OPEN_KEY = 'free-month:open';
 export const FREE_MONTH_ENDED_KEY = 'free-month:ended';
 
 export async function freeMonthEnded(env: Env): Promise<boolean> {
+  if (Date.now() >= CLAIM_UNTIL) return true;
   return (await env.CACHE.get(FREE_MONTH_ENDED_KEY)) === '1';
 }
 
 export async function freeMonthOpen(env: Env): Promise<boolean> {
+  if (Date.now() >= CLAIM_UNTIL) return false;
   return (await env.CACHE.get(FREE_MONTH_OPEN_KEY)) === '1';
 }
 
@@ -80,8 +90,16 @@ export async function freeMonthOpen(env: Env): Promise<boolean> {
  * shows the 31st or the 2nd.
  */
 export const FREE_MONTH_ENDS = '2027-01-01T12:00:00.000Z';
-/** No claim from the first moment of 1 January (UTC), switch or not. */
-export const CLAIM_UNTIL = Date.parse('2027-01-01T00:00:00.000Z');
+/**
+ * CLAIMS CLOSE BY THEMSELVES once 1 December is over everywhere (18 Nov,
+ * Mahmood: "make this automatic"), switch or not. 12:00 UTC on the 2nd is the
+ * end of the 1st in the last timezone, and a claim at that moment plus thirty
+ * days lands exactly on FREE_MONTH_ENDS, so every gift ends on 1 January and
+ * nobody holds one on the 2nd, the day Clubs launch. From then the phone is
+ * told the month is over (`freeMonthEnded`) without anybody touching the
+ * dashboard.
+ */
+export const CLAIM_UNTIL = Date.parse('2026-12-02T12:00:00.000Z');
 /** A "Count me in" from before this campaign belongs to an older one. */
 export const COUNT_IN_SINCE = '2026-11-01';
 
@@ -183,7 +201,7 @@ export async function grantFreeMonth(env: Env, me: string, nowMs = Date.now()): 
   ]);
   if (!results[0]?.meta.changes) return { granted: false, reason: 'claimed' };
   if (paying) {
-    const store = await rcExtend(env, me, FREE_MONTH_DAYS);
+    const store = await rcExtend(env, me, PAYER_EXTEND_DAYS);
     if (store?.ok) return { granted: true, plus_until: store.expires, via: 'store' };
     await db.batch([
       db
