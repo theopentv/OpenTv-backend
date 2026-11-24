@@ -243,7 +243,7 @@ export const ADMIN_PAGE = `<!doctype html>
     <div id="threads"><p class="note">Nobody has written yet.</p></div>
     <dialog id="chatdlg"><h3 id="chatt"></h3><div id="chatb"></div>
       <textarea id="chatin" placeholder="Reply — it reaches them as a notification"></textarea>
-      <div class="chatbtns"><button onclick="document.getElementById('chatdlg').close()">Close</button><button id="chatsend">Send</button></div></dialog>
+      <div class="chatbtns"><button id="chatcopy">Copy</button><button onclick="document.getElementById('chatdlg').close()">Close</button><button id="chatsend">Send</button></div></dialog>
     <!-- §A11.1: words the check held before they reached CommsUni. Empty most days. -->
     <div id="heldbox" hidden><h2>Held for CommsUni <span id="heldcount"></span></h2>
       <p class="note">Checked before sending (a link, or Llama Guard said unsafe). A comment stays on OpenTV until you release it; a reply was refused.</p>
@@ -1359,6 +1359,33 @@ async function openChat(id, name) {
   $('chatb').scrollTop = $('chatb').scrollHeight;
   void loadThreads();
 }
+/*
+ * COPYING A CONVERSATION (25 Nov 2026). Cmd+A in the open chat selected the
+ * WHOLE page behind the dialog — every user row, every chart — and Safari hung
+ * copying it. Inside the dialog it now selects the thread only (the reply box
+ * keeps its own Cmd+A), and Copy puts the thread on the clipboard as text.
+ */
+function chatText() {
+  return $('chatt').textContent + '\\n\\n' + [...$('chatb').querySelectorAll('.msg')].map((m) => {
+    const when = m.querySelector('small')?.textContent.replace(/✓.*$/, '').trim() ?? '';
+    const body = [...m.childNodes].filter((n) => n.nodeName !== 'SMALL').map((n) => n.textContent).join('').trim();
+    return (m.classList.contains('me') ? 'Noddy' : $('chatt').textContent) + ' · ' + when + '\\n' + body;
+  }).join('\\n\\n');
+}
+$('chatcopy').onclick = async () => {
+  try { await navigator.clipboard.writeText(chatText()); $('chatcopy').textContent = 'Copied'; }
+  catch { $('chatcopy').textContent = 'Copy failed'; }
+  setTimeout(() => { $('chatcopy').textContent = 'Copy'; }, 1500);
+};
+$('chatdlg').addEventListener('keydown', (e) => {
+  if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'a' || e.target === $('chatin')) return;
+  e.preventDefault();
+  const r = document.createRange();
+  r.selectNodeContents($('chatb'));
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(r);
+});
 $('chatsend').onclick = async () => {
   const body = $('chatin').value.trim();
   if (!body || !chatWith) return;
