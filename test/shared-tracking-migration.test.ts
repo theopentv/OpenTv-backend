@@ -17,8 +17,10 @@ const NAME_PART = FILE.slice(FILE.indexOf(NAME_HEADER));
 function before0076() {
   const raw = new Database(':memory:');
   raw.pragma('foreign_keys = ON');
-  for (const sql of MIGRATIONS.slice(0, -1)) raw.exec(sql);
-  if (MIGRATIONS[MIGRATIONS.length - 1] !== FILE) throw new Error('0076 must be the last migration in the harness');
+  // Everything before 0076, whatever has been added after it since.
+  const at = MIGRATIONS.indexOf(FILE);
+  if (at < 0) throw new Error('0076 must be in the harness');
+  for (const sql of MIGRATIONS.slice(0, at)) raw.exec(sql);
   for (const h of ['owner', 'friend', 'other']) insertProfile(raw, `p_${h}`, h);
   return raw;
 }

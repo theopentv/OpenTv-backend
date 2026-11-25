@@ -142,7 +142,8 @@ describe('a together as 0076 found it', () => {
   it('serves positions and Mark it for both with no opt-in call ever made', async () => {
     const raw = new Database(':memory:');
     raw.pragma('foreign_keys = ON');
-    for (const sql of MIGRATIONS.slice(0, -1)) raw.exec(sql);
+    const at = MIGRATIONS.findIndex((m) => m.includes('WATCHING TOGETHER IS A SHARED LIST'));
+    for (const sql of MIGRATIONS.slice(0, at)) raw.exec(sql);
     for (const h of ['owner', 'friend']) insertProfile(raw, `p_${h}`, h);
     raw.exec(`
       INSERT INTO shared_lists (id, owner_id, created_by, name, invite_code, created_at, kind, was_shared)
@@ -155,7 +156,7 @@ describe('a together as 0076 found it', () => {
       INSERT INTO shared_list_positions (item_id, member_id, season, episode, updated_at) VALUES
         ('si_1', 'p_owner', 3, 1, '2026-11-04'), ('si_1', 'p_friend', 2, 9, '2026-11-04');
     `);
-    raw.exec(MIGRATIONS[MIGRATIONS.length - 1]!);
+    for (const sql of MIGRATIONS.slice(at)) raw.exec(sql);
     const env = makeEnv(d1(raw));
     const { owner, friend } = await phones(env);
 

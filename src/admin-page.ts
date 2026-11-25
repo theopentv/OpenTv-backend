@@ -324,6 +324,27 @@ export const ADMIN_PAGE = `<!doctype html>
       <button class="ghost" data-bc="started">1 Dec: Plus is here</button>
     </div>
     <p class="note" id="bcout"></p>
+    <h2>Affiliates</h2>
+    <p class="note">A creator's share of what OpenTV receives from people who used their code. Counted from the
+       store's own events (RevenueCat), never typed in. Each creator gets a private link with the same numbers.</p>
+    <div class="scroll"><table id="afflist"></table></div>
+    <p class="note" id="affunowned"></p>
+    <details class="tplnew"><summary>Add or edit an affiliate</summary>
+      <form id="affform" class="tplform">
+        <input name="code" placeholder="CODE (e.g. MUALLIF)" required>
+        <input name="name" placeholder="Name" required>
+        <input name="lang" placeholder="Page language (en, ar, es...)" value="en">
+        <input name="percent" type="number" step="0.1" min="0" max="100" placeholder="Share % of net" required>
+        <input name="months" type="number" min="1" placeholder="Months per subscriber (empty = no limit)">
+        <input name="starts_on" type="date" required>
+        <input name="ends_on" type="date">
+        <input name="offer_codes" placeholder="Apple offer reference names (e.g. creator-muallif, creator-muallif-year)">
+        <input name="payout" placeholder="Payout: PayPal / Wise + where">
+        <input name="notes" placeholder="Notes">
+        <button class="ghost" type="submit">Save</button>
+      </form>
+    </details>
+    <p class="note" id="affout"></p>
     <h2>Photos</h2>
     <div class="tabs" id="tabs">
       <button class="tab on" data-status="pending">Waiting</button>
@@ -860,6 +881,7 @@ async function load() {
   await loadTemplates();
 
   await loadFreeMonth();
+  await loadAffiliates();
 
   // WAS "never what anybody wrote", and the Today column made that untrue: it
   // names the title somebody rated or voted on. Comment TEXT is still never
@@ -1688,6 +1710,65 @@ $('tplform').addEventListener('submit', async (e) => {
 
 // ── Free month (2.0.3) ──
 let fm = null;
+// ── Affiliates ──────────────────────────────────────────────────────────────
+const usd = (n) => '$' + Number(n || 0).toFixed(2);
+async function loadAffiliates() {
+  const res = await fetch('/v1/admin/affiliates', { credentials: 'same-origin' });
+  if (!res.ok) return;
+  const { affiliates, unowned } = await res.json();
+  const rows = affiliates.map((a) => {
+    const link = 'https://theopentv.com/affiliate/' + encodeURIComponent(a.secret);
+    const t = a.terms;
+    return '<tr><td><b>' + escm(a.code) + '</b><br>' + escm(a.name) + '</td>' +
+      '<td>' + t.percent + '%' + (t.months ? ' &middot; ' + t.months + ' mo' : '') + '<br>' + escm(t.starts_on) + ' &rarr; ' + escm(t.ends_on || 'open') + '</td>' +
+      '<td>' + a.people + ' people<br>' + a.paying + ' paid</td>' +
+      '<td>net ' + usd(a.net_usd) + '<br>share ' + usd(a.share_usd) + '</td>' +
+      '<td>paid ' + usd(a.paid_usd) + '<br><b>owed ' + usd(a.owed_usd) + '</b></td>' +
+      '<td>' + escm(a.payout || '') + '</td>' +
+      '<td><button class="ghost" data-affcopy="' + escm(link) + '">Copy link</button> ' +
+      '<button class="ghost" data-affpay="' + escm(a.code) + '">Paid…</button></td></tr>';
+  });
+  $('afflist').innerHTML = rows.length
+    ? '<tr><th>Code</th><th>Terms</th><th>People</th><th>Earned</th><th>Owed</th><th>Payout</th><th></th></tr>' + rows.join('')
+    : '<tr><td class="note">No affiliates yet.</td></tr>';
+  $('affunowned').textContent = unowned.length
+    ? 'Codes seen on purchases that no affiliate owns yet: ' + unowned.map((u) => u.code + ' (' + u.n + ')').join(', ')
+    : '';
+}
+$('afflist').addEventListener('click', async (ev) => {
+  const b = ev.target.closest('button');
+  if (!b) return;
+  if (b.dataset.affcopy) {
+    await navigator.clipboard.writeText(b.dataset.affcopy);
+    b.textContent = 'Copied';
+    return;
+  }
+  if (b.dataset.affpay) {
+    const amount = prompt('Amount paid to ' + b.dataset.affpay + ', in USD');
+    if (!amount) return;
+    const month = prompt('For which month? (YYYY-MM)', new Date().toISOString().slice(0, 7));
+    if (!month) return;
+    const reference = prompt('Reference (PayPal / Wise id), optional') || '';
+    const res = await fetch('/v1/admin/affiliates/' + encodeURIComponent(b.dataset.affpay) + '/payout', {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount_usd: Number(amount), month, reference }),
+    });
+    $('affout').textContent = res.ok ? 'Payment recorded.' : 'Not saved: ' + ((await res.json()).message || res.status);
+    await loadAffiliates();
+  }
+});
+$('affform').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const body = Object.fromEntries(new FormData(ev.target).entries());
+  body.percent = Number(body.percent);
+  const res = await fetch('/v1/admin/affiliates', {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  $('affout').textContent = res.ok ? 'Saved ' + body.code.toUpperCase() + '. Copy the private link from the table.' : 'Not saved: ' + ((await res.json()).message || res.status);
+  if (res.ok) ev.target.reset();
+  await loadAffiliates();
+});
+
 async function loadFreeMonth() {
   const res = await fetch('/v1/admin/free-month', { credentials: 'same-origin' });
   fm = res.ok ? await res.json() : null;

@@ -74,7 +74,7 @@ async function issue(env: Env, nowMs: number): Promise<string> {
   return `${payload}.${await hmac(env, payload)}`;
 }
 
-async function valid(env: Env, token: string | undefined, nowMs: number): Promise<boolean> {
+export async function valid(env: Env, token: string | undefined, nowMs: number): Promise<boolean> {
   if (!token) return false;
   const [payload, sig] = token.split('.');
   if (!payload || !sig) return false;
@@ -87,7 +87,7 @@ async function valid(env: Env, token: string | undefined, nowMs: number): Promis
   }
 }
 
-function cookieFrom(header: string | undefined): string | undefined {
+export function cookieFrom(header: string | undefined): string | undefined {
   return header
     ?.split(';')
     .map((p) => p.trim())

@@ -3,6 +3,7 @@ import type { App, Env } from '@/env';
 import { fail } from '@/http';
 import { constantTimeEqual } from '@/pure';
 import { requireAuth } from '@/middleware';
+import { recordAffiliateEvent } from '@/routes/affiliates';
 
 /**
  * The RevenueCat webhook — the only thing on this server that may grant Plus.
@@ -16,7 +17,10 @@ import { requireAuth } from '@/middleware';
  * time it was granted. Not the product, not the store, not the price, not the
  * receipt, not the period — none of it is needed to draw a badge or lift a cap,
  * and a table of what everybody pays is exactly the kind of thing this server
- * exists not to keep. Nothing here is logged beyond the event type; the body
+ * exists not to keep. ONE EXCEPTION (25 Nov 2026): an event that carries a
+ * creator's code leaves an anonymous row with its amount, because the creator
+ * is owed a share of it (routes/affiliates.ts) — no profile, no country.
+ * Nothing here is logged beyond the event type; the body
  * carries amounts and country codes, and those must not reach the log.
  *
  * ALWAYS 200 ON A SHAPE WE UNDERSTOOD. RevenueCat retries a 4xx or 5xx for
@@ -203,6 +207,10 @@ rc.post('/rc/webhook', async (c) => {
   console.log(`[rc] ${type || 'unknown'}`);
 
   const nowIso = new Date().toISOString();
+
+  // A creator's code on this event: one anonymous row for their share
+  // (routes/affiliates.ts). Never throws, never decides anything below.
+  await recordAffiliateEvent(c.env, ev as Record<string, unknown>);
 
   // ── TRANSFER: the subscription moved between two accounts ─────────────────
   //
