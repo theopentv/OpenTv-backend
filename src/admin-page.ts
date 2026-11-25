@@ -336,8 +336,8 @@ export const ADMIN_PAGE = `<!doctype html>
         <input name="lang" placeholder="Page language (en, ar, es...)" value="en">
         <input name="percent" type="number" step="0.1" min="0" max="100" placeholder="Share % of net" required>
         <input name="months" type="number" min="1" placeholder="Months per subscriber (empty = no limit)">
-        <input name="starts_on" type="date" required>
-        <input name="ends_on" type="date">
+        <label class="note">Starts (people who use the code from this day count)<input name="starts_on" type="date" required></label>
+        <label class="note">Ends (empty = open; renewals of people already in keep counting)<input name="ends_on" type="date"></label>
         <input name="offer_codes" placeholder="Apple offer reference names (e.g. creator-muallif, creator-muallif-year)">
         <input name="payout" placeholder="Payout: PayPal / Wise + where">
         <input name="notes" placeholder="Notes">
