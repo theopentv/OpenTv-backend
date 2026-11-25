@@ -1726,6 +1726,7 @@ async function loadAffiliates() {
       '<td>paid ' + usd(a.paid_usd) + '<br><b>owed ' + usd(a.owed_usd) + '</b></td>' +
       '<td>' + escm(a.payout || '') + '</td>' +
       '<td><button class="ghost" data-affcopy="' + escm(link) + '">Copy link</button> ' +
+      '<button class="ghost" data-affpass="' + escm(a.code) + '">' + (a.has_password ? 'New password' : 'Set password') + '</button> ' +
       '<button class="ghost" data-affpay="' + escm(a.code) + '">Paid…</button></td></tr>';
   });
   $('afflist').innerHTML = rows.length
@@ -1741,6 +1742,18 @@ $('afflist').addEventListener('click', async (ev) => {
   if (b.dataset.affcopy) {
     await navigator.clipboard.writeText(b.dataset.affcopy);
     b.textContent = 'Copied';
+    return;
+  }
+  if (b.dataset.affpass) {
+    const newLink = confirm('Also give ' + b.dataset.affpass + ' a NEW link? OK = new link + new password. Cancel = new password only.');
+    const res = await fetch('/v1/admin/affiliates/' + encodeURIComponent(b.dataset.affpass) + '/password', {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ new_link: newLink }),
+    });
+    const r = await res.json();
+    $('affout').textContent = res.ok
+      ? b.dataset.affpass + ': password ' + r.password + ' (shown once, copy it now). Link: https://theopentv.com/affiliate/' + r.secret
+      : 'Not changed: ' + (r.message || res.status);
+    await loadAffiliates();
     return;
   }
   if (b.dataset.affpay) {
@@ -1764,7 +1777,10 @@ $('affform').addEventListener('submit', async (ev) => {
   const res = await fetch('/v1/admin/affiliates', {
     method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
-  $('affout').textContent = res.ok ? 'Saved ' + body.code.toUpperCase() + '. Copy the private link from the table.' : 'Not saved: ' + ((await res.json()).message || res.status);
+  const r = await res.json();
+  $('affout').textContent = res.ok
+    ? 'Saved ' + r.code + '.' + (r.password ? ' Password: ' + r.password + ' (shown once, copy it now).' : '') + ' Link: https://theopentv.com/affiliate/' + r.secret
+    : 'Not saved: ' + (r.message || res.status);
   if (res.ok) ev.target.reset();
   await loadAffiliates();
 });

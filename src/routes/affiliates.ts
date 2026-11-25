@@ -3,6 +3,8 @@ import type { App, Env } from '@/env';
 import { fail } from '@/http';
 import { constantTimeEqual } from '@/pure';
 import { cookieFrom, valid } from '@/routes/admin';
+import { hashPassword, verifyPassword } from '@/passwords';
+import { overBudget } from '@/rate-limit';
 
 /**
  * AFFILIATES (25 Nov 2026): a creator's code earns them a share of what OpenTV
@@ -41,6 +43,7 @@ export type AffiliateRow = {
   secret: string;
   offer_codes: string;
   notes: string | null;
+  pass_hash?: string | null;
 };
 
 export type EventRow = { code: string; type: string; customer: string; gross_usd: number; net_usd: number; at: string };
@@ -199,16 +202,36 @@ async function load(env: Env, a: AffiliateRow) {
 }
 
 /**
- * The creator's private page reads this, by its id alone: the link carries no
- * code, so it can't be guessed from a code said on air. A wrong id is a 404.
+ * The creator's private page reads this: the link's id AND the password, both.
+ * The id can't be guessed from a code said on air; the password means a
+ * forwarded link alone opens nothing. Twenty tries an hour per page, then a
+ * wait. Every failure is the same 404, so nothing says which half was wrong.
  */
-affiliates.get('/affiliate/:id', async (c) => {
+const TRIES = { limit: 20, windowSeconds: 3600 };
+
+affiliates.post('/affiliate/:id', async (c) => {
   const id = c.req.param('id');
-  if (!/^[0-9a-f]{32}$/.test(id)) return fail(c, 404, 'not_found', 'No such page.');
+  const b = (await c.req.json().catch(() => ({}))) as { password?: unknown };
+  const password = typeof b.password === 'string' ? b.password.trim() : '';
+  if (!/^[0-9a-f]{32}$/.test(id) || !password) return fail(c, 404, 'not_found', 'No such page.');
+  if (await overBudget(c.env, 'affiliate', id, TRIES, Date.now())) return fail(c, 429, 'rate_limited', 'Too many tries. Wait an hour.');
   const a = await c.env.DB.prepare('SELECT * FROM affiliates WHERE secret = ?').bind(id).first<AffiliateRow>();
-  if (!a || !constantTimeEqual(id, a.secret)) return fail(c, 404, 'not_found', 'No such page.');
+  if (!a || !a.pass_hash || !(await verifyPassword(password, a.pass_hash))) return fail(c, 404, 'not_found', 'No such page.');
   return c.json(await load(c.env, a), 200, { 'Cache-Control': 'no-store' });
 });
+
+/** Ten characters a person can read off a screen: no 0/O, 1/l/I. */
+const ALPHABET = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export function newAffiliatePassword(): string {
+  let out = '';
+  while (out.length < 10) {
+    for (const byte of crypto.getRandomValues(new Uint8Array(16))) {
+      // 216 = 4 × 54: dropping the rest keeps every character equally likely.
+      if (byte < 216 && out.length < 10) out += ALPHABET[byte % ALPHABET.length];
+    }
+  }
+  return out;
+}
 
 // ── dashboard ────────────────────────────────────────────────────────────────
 
@@ -219,7 +242,7 @@ affiliates.get('/admin/affiliates', async (c) => {
   if (!(await signedIn(c))) return fail(c, 401, 'unauthenticated', 'Sign in first.');
   const list = (await c.env.DB.prepare('SELECT * FROM affiliates ORDER BY created_at DESC').all<AffiliateRow>()).results ?? [];
   const out = [];
-  for (const a of list) out.push({ ...(await load(c.env, a)), secret: a.secret, payout: a.payout, offer_codes: a.offer_codes, notes: a.notes });
+  for (const a of list) out.push({ ...(await load(c.env, a)), secret: a.secret, has_password: !!a.pass_hash, payout: a.payout, offer_codes: a.offer_codes, notes: a.notes });
   // Codes the store sent that no affiliate owns yet: this is how the first
   // iPhone redemption shows what `offer_code` really contains.
   const owned = new Set(list.flatMap(codesOf));
@@ -253,7 +276,13 @@ affiliates.post('/admin/affiliates', async (c) => {
   )
     .bind(code, String(b.name).trim(), String(b.lang ?? 'en'), percent, months, starts, ends, b.payout ? String(b.payout) : null, secret, offerCodes, b.notes ? String(b.notes) : null, new Date().toISOString())
     .run();
-  return c.json({ code, secret }, 200, { 'Cache-Control': 'no-store' });
+  // A NEW affiliate gets a password now, shown once. Editing one keeps theirs.
+  let password: string | null = null;
+  if (!existing) {
+    password = newAffiliatePassword();
+    await c.env.DB.prepare('UPDATE affiliates SET pass_hash = ? WHERE code = ?').bind(await hashPassword(password), code).run();
+  }
+  return c.json({ code, secret, password }, 200, { 'Cache-Control': 'no-store' });
 });
 
 affiliates.post('/admin/affiliates/:code/payout', async (c) => {
@@ -271,4 +300,18 @@ affiliates.post('/admin/affiliates/:code/payout', async (c) => {
     .bind(code, month, round2(amount), paidOn, b.reference ? String(b.reference) : null)
     .run();
   return c.json({ ok: true });
+});
+
+/** A new password (and, with `new_link`, a new link): the old ones stop at once. Shown once. */
+affiliates.post('/admin/affiliates/:code/password', async (c) => {
+  if (!(await signedIn(c))) return fail(c, 401, 'unauthenticated', 'Sign in first.');
+  const code = up(c.req.param('code'));
+  const b = (await c.req.json().catch(() => ({}))) as { new_link?: unknown };
+  const password = newAffiliatePassword();
+  const secret = b.new_link ? [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, '0')).join('') : null;
+  const res = await c.env.DB.prepare('UPDATE affiliates SET pass_hash = ?, secret = COALESCE(?, secret) WHERE code = ? RETURNING secret')
+    .bind(await hashPassword(password), secret, code)
+    .first<{ secret: string }>();
+  if (!res) return fail(c, 404, 'not_found', 'No such affiliate.');
+  return c.json({ code, secret: res.secret, password }, 200, { 'Cache-Control': 'no-store' });
 });

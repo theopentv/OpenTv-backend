@@ -111,24 +111,44 @@ describe('the summary', () => {
 });
 
 describe('the pages', () => {
-  it('the dashboard creates an affiliate and the private page needs its secret', async () => {
+  it('the dashboard creates an affiliate; the page needs the link AND the password', async () => {
     expect((await call(env, 'POST', '/v1/admin/affiliates', { body: {} })).status).toBe(401);
-    const made = await addAffiliate({ code: 'muallif', name: 'Muallif', lang: 'ar', percent: 30, months: 12, starts_on: '2026-11-25', offer_codes: 'muallifyear' });
+    const made = await addAffiliate({ code: 'muallif', name: 'Muallif', lang: 'ar', percent: 30, months: 12, starts_on: '2026-11-25', offer_codes: 'creator-muallif' });
     expect(made.status).toBe(200);
-    const { secret } = made.json as { secret: string };
+    const { secret, password } = made.json as { secret: string; password: string };
+    expect(password).toMatch(/^[a-zA-Z2-9]{10}$/);
     await buy('p1', { attr: 'MUALLIF' }, 2.99, '2026-12-02T10:00:00Z');
 
-    expect((await call(env, 'GET', '/v1/affiliate/MUALLIF')).status).toBe(404);
-    expect((await call(env, 'GET', `/v1/affiliate/${'0'.repeat(32)}`)).status).toBe(404);
-    const page = await call(env, 'GET', `/v1/affiliate/${secret}`);
+    const open = (id: string, pw: string) => call(env, 'POST', `/v1/affiliate/${id}`, { body: { password: pw } });
+    expect((await call(env, 'GET', `/v1/affiliate/${secret}`)).status).toBe(404);
+    expect((await open(secret, 'wrongwrong')).status).toBe(404);
+    expect((await open('0'.repeat(32), password)).status).toBe(404);
+    const page = await open(secret, password);
     expect(page.status).toBe(200);
     const body = page.json as { people: number; share_usd: number };
     expect(body.people).toBe(1);
     expect(body.share_usd).toBe(Math.round(netUsd(2.99, null, 0, 0.15) * 30) / 100);
 
+    // Editing keeps the password; a reset replaces it, and with new_link the link too.
+    expect((await addAffiliate({ code: 'MUALLIF', name: 'Muallif', percent: 25, starts_on: '2026-11-25' })).json.password).toBeNull();
+    expect((await open(secret, password)).status).toBe(200);
+    const reset = await call(env, 'POST', '/v1/admin/affiliates/MUALLIF/password', { body: { new_link: true }, headers: { Cookie: cookie } });
+    const fresh = reset.json as { secret: string; password: string };
+    expect((await open(secret, password)).status).toBe(404);
+    expect((await open(fresh.secret, fresh.password)).status).toBe(200);
+
     const pay = await call(env, 'POST', '/v1/admin/affiliates/MUALLIF/payout', { body: { amount_usd: 0.5, month: '2026-12' }, headers: { Cookie: cookie } });
     expect(pay.status).toBe(200);
-    const list = (await call(env, 'GET', '/v1/admin/affiliates', { headers: { Cookie: cookie } })).json as { affiliates: { paid_usd: number }[] };
+    const list = (await call(env, 'GET', '/v1/admin/affiliates', { headers: { Cookie: cookie } })).json as { affiliates: { paid_usd: number; has_password: boolean }[] };
     expect(list.affiliates[0]!.paid_usd).toBe(0.5);
+    expect(list.affiliates[0]!.has_password).toBe(true);
+  });
+
+  it('stops guessing after twenty tries an hour', async () => {
+    const made = await addAffiliate({ code: 'X', name: 'X', percent: 10, starts_on: '2026-11-25' });
+    const { secret, password } = (await addAffiliate({ code: 'XX', name: 'X', percent: 10, starts_on: '2026-11-25' })).json as { secret: string; password: string };
+    expect(made.status).toBe(400); // codes are 2-30 characters
+    for (let i = 0; i < 20; i++) await call(env, 'POST', `/v1/affiliate/${secret}`, { body: { password: `guess${i}` } });
+    expect((await call(env, 'POST', `/v1/affiliate/${secret}`, { body: { password } })).status).toBe(429);
   });
 });
