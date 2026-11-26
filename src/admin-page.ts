@@ -1745,13 +1745,17 @@ $('afflist').addEventListener('click', async (ev) => {
     return;
   }
   if (b.dataset.affpass) {
-    const newLink = confirm('Also give ' + b.dataset.affpass + ' a NEW link? OK = new link + new password. Cancel = new password only.');
+    // Two questions, and Cancel on the first changes nothing. Setting a first
+    // password never asks about the link: there is nothing to replace yet.
+    const first = b.textContent === 'Set password';
+    if (!first && !confirm('Make a NEW password for ' + b.dataset.affpass + '? The old one stops working at once.')) return;
+    const newLink = !first && confirm('Also a NEW link? Only if the old link leaked. OK = new link too. Cancel = keep the link.');
     const res = await fetch('/v1/admin/affiliates/' + encodeURIComponent(b.dataset.affpass) + '/password', {
       method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ new_link: newLink }),
     });
     const r = await res.json();
     $('affout').textContent = res.ok
-      ? b.dataset.affpass + ': password ' + r.password + ' (shown once, copy it now). Link: https://theopentv.com/affiliate/' + r.secret
+      ? b.dataset.affpass + ': password ' + r.password + ' (shown once: the server keeps only a hash, so copy it now). Link: https://theopentv.com/affiliate/' + r.secret
       : 'Not changed: ' + (r.message || res.status);
     await loadAffiliates();
     return;
