@@ -81,7 +81,9 @@ describe('registering', () => {
     // sorted below it, so last_seen stood at first_seen until midnight.
     await sync('phone');
     const earlier = new Date(Date.now() - 61 * 60 * 1000).toISOString();
-    raw.prepare('UPDATE devices SET last_seen = ? WHERE device = ?').run(earlier, 'phone');
+    // Backdate first_seen too: two syncs in the same millisecond would leave the
+    // stamps equal, and the test failed at random (28 Nov).
+    raw.prepare('UPDATE devices SET first_seen = ?, last_seen = ? WHERE device = ?').run(earlier, earlier, 'phone');
     await sync('phone');
     expect(rowFor('phone')!.last_seen > earlier).toBe(true);
     expect(rowFor('phone')!.last_seen > rowFor('phone')!.first_seen).toBe(true);
