@@ -159,6 +159,6 @@ Nothing in `src/` knows which it got. That is what stops the two from drifting.
 
 ## Licence
 
-Source-available, not open source. You may run and modify this for **your own
-personal use**. You may not host it for other people, offer it as a service, or
-use it commercially. See `LICENSE`.
+[AGPL-3.0](LICENSE), the same as the README says. Run it, change it, host it for
+your friends. If you run a modified version as a service, the licence asks you to
+publish your changes under the same terms.
