@@ -105,8 +105,15 @@ export const ADMIN_PAGE = `<!doctype html>
   th.sort:hover, th.sort.on { color:#fff; }
   th { text-align:left; color:#8a8a92; font-size:11px; text-transform:uppercase;
        letter-spacing:.05em; padding:10px 12px; background:#1b1b1f; font-weight:700; }
-  td { padding:10px 12px; border-top:1px solid #202024; white-space:nowrap; }
-  td.num { text-align:right; color:#a7a7ae; }
+  td { padding:10px 12px; border-top:1px solid #2e2e35; white-space:nowrap; }
+  /* Number sits directly under its header, both left-aligned. */
+  td.num { text-align:left; color:#a7a7ae; }
+  th.num { text-align:left; }
+  /* A long "no library yet" / "imported, never sent ..." reason sits in the
+     Films/Episodes num cell. Without this it is one nowrap line and stretches
+     the whole column, opening a gap before it and shoving Followers off-screen.
+     Cap and wrap just the text; real numbers stay short and right-aligned. */
+  td.num .name { display:inline-block; white-space:normal; text-align:left; max-width:240px; }
   .who { color:#e9e9ee; font-weight:700; }
   .name { color:#8a8a92; font-weight:400; }
   .tag { display:inline-block; font-size:11px; padding:1px 7px; border-radius:999px;
