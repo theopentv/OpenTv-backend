@@ -5,6 +5,7 @@ import { requireAuth } from '@/middleware';
 import { rememberTitleName } from '@/title-names';
 import { sendPush } from '@/push';
 import {
+  COMMENT_BODY_MAX,
   COMMENTS_PER_HOUR,
   firstAcceptLanguage,
   isTargetSource,
@@ -57,6 +58,8 @@ export type CommentRow = {
   like_count: number;
   created_at: string;
   edited_at: string | null;
+  /** How many versions this replaced (comment_revisions rows). */
+  edit_count?: number;
   handle: string;
   display_name: string | null;
   avatar_key: string | null;
@@ -108,6 +111,8 @@ export function shapeComment(row: CommentRow, viewerId = '') {
     reply_count: row.reply_count ?? 0,
     created_at: row.created_at,
     edited_at: row.edited_at,
+    /** Earlier versions kept, readable at GET /v1/comments/:id/revisions. */
+    edit_count: row.edit_count ?? 0,
     /**
      * THE PICTURE, once somebody has cleared it.
      *
@@ -152,7 +157,7 @@ export function shapeComment(row: CommentRow, viewerId = '') {
 /** The columns every read of a comment selects, so the shaper always has them. */
 export const COMMENT_COLUMNS = `c.id, c.author_id, c.target_source, c.target_key, c.season, c.episode,
        c.body, c.is_spoiler, c.lang, c.parent_id, c.imported_at, c.like_count,
-       c.created_at, c.edited_at, c.commsuni_id,
+       c.created_at, c.edited_at, c.edit_count, c.commsuni_id,
        (c.parent_id IS NULL AND c.tvtime_parent_id IS NOT NULL) AS orphan_reply,
        p.handle, p.display_name, p.avatar_key, p.is_plus, p.plus_until,
        ci.width AS image_w, ci.height AS image_h, ci.is_gif AS image_gif,
@@ -215,6 +220,8 @@ export function newNotificationId(): string {
   return `n_${crypto.randomUUID().replace(/-/g, '')}`;
 }
 
+const TOO_LARGE = `A comment is at most ${COMMENT_BODY_MAX.toLocaleString('en-US')} characters.`;
+
 // ── POST /v1/comments ────────────────────────────────────────────────────────
 
 comments.post('/comments', requireAuth, async (c) => {
@@ -243,7 +250,7 @@ comments.post('/comments', requireAuth, async (c) => {
   const text = validateCommentBody(b.body, { allowEmpty: b.has_image === true });
   if (!text.ok) {
     return text.reason === 'too_long'
-      ? fail(c, 400, 'too_large', 'A comment is at most 2,000 characters.')
+      ? fail(c, 400, 'too_large', TOO_LARGE)
       : fail(c, 400, 'invalid_body', 'body is required.');
   }
 
@@ -541,6 +548,138 @@ comments.delete('/comments/:id', requireAuth, async (c) => {
   // And off CommsUni, if it was shared there (§10: author deletes).
   c.executionCtx.waitUntil(unshareComment(c.env, c.get('profileId'), c.req.param('id')));
   return c.body(null, 204);
+});
+
+// ── PATCH /v1/comments/:id — edit your own words ─────────────────────────────
+//
+// No time limit. Two things are never editable:
+//
+// - Somebody else's, a deleted or a hidden comment: 403, the same answer for
+//   all of them, for the reason DELETE gives (no oracle for which ids exist).
+// - One SHARED TO COMMSUNI (`commsuni_id` set): 409 `shared`. The partner
+//   agreement forbids a text edit there AND faking one by delete + repost, so
+//   the copy on their side must stay what was shared. The guard lives in the
+//   UPDATE itself, so a share landing between a read and this write cannot
+//   slip an edit past it. The other way round is fine: sharing later reads
+//   the current text.
+//
+// Every edit keeps the version it replaced (comment_revisions, below), and
+// the history is open to anybody who can read the comment.
+
+comments.patch('/comments/:id', requireAuth, async (c) => {
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return fail(c, 400, 'invalid_body', 'Body must be JSON.');
+  }
+  const b = (body ?? {}) as Record<string, unknown>;
+  if (b.is_spoiler !== undefined && typeof b.is_spoiler !== 'boolean') {
+    return fail(c, 400, 'invalid_body', 'is_spoiler must be a boolean.');
+  }
+
+  const db = c.env.DB;
+  const me = c.get('profileId');
+  const id = c.req.param('id');
+
+  // A picture with no caption is a comment (see POST), so an edit may empty
+  // the words only where a picture stands in for them.
+  const pic = await db.prepare('SELECT 1 AS x FROM comment_images WHERE comment_id = ?').bind(id).first();
+  const text = validateCommentBody(b.body, { allowEmpty: !!pic });
+  if (!text.ok) {
+    return text.reason === 'too_long'
+      ? fail(c, 400, 'too_large', TOO_LARGE)
+      : fail(c, 400, 'invalid_body', 'body is required.');
+  }
+
+  const cur = await db
+    .prepare(
+      `SELECT body, is_spoiler, created_at, edited_at, commsuni_id FROM comments
+       WHERE id = ? AND author_id = ? AND deleted_at IS NULL AND hidden_at IS NULL`,
+    )
+    .bind(id, me)
+    .first<{ body: string; is_spoiler: number; created_at: string; edited_at: string | null; commsuni_id: string | null }>();
+  if (!cur) return fail(c, 403, 'forbidden', 'Not your comment.');
+  if (cur.commsuni_id) return fail(c, 409, 'shared', "Shared to CommsUni; comments there can't be edited.");
+
+  const spoiler = b.is_spoiler === undefined ? cur.is_spoiler : b.is_spoiler ? 1 : 0;
+  // Nothing changed: no revision, no "edited".
+  if (text.body !== cur.body || spoiler !== cur.is_spoiler) {
+    /*
+     * THE OLD WORDS ARE KEPT, in the same batch as the new ones. A reply
+     * answers what it saw; an edit that erased that would leave it answering
+     * nothing -- the reason CommsUni refuses edits at all. The history is
+     * what makes editing safe.
+     *
+     * Every statement is guarded on the comment still being what was just
+     * read (same edited_at, still unshared), so two edits racing cannot
+     * file one revision twice, and a share landing in between wins.
+     */
+    const guard = `id = ? AND author_id = ? AND deleted_at IS NULL AND hidden_at IS NULL AND commsuni_id IS NULL
+                   AND edited_at IS ?`;
+    const [, res] = await db.batch([
+      db
+        .prepare(
+          `INSERT INTO comment_revisions (id, comment_id, body, is_spoiler, created_at)
+           SELECT ?, id, body, is_spoiler, COALESCE(edited_at, created_at) FROM comments WHERE ${guard}`,
+        )
+        .bind(`r_${crypto.randomUUID().replace(/-/g, '')}`, id, me, cur.edited_at),
+      db
+        .prepare(`UPDATE comments SET body = ?, is_spoiler = ?, edited_at = ?, edit_count = edit_count + 1 WHERE ${guard}`)
+        .bind(text.body, spoiler, new Date().toISOString(), id, me, cur.edited_at),
+      // Cached translations are of the OLD words; the next reader re-translates.
+      db.prepare('DELETE FROM comment_translations WHERE comment_id = ?').bind(id),
+      // A share held for review is approved from what the admin reads, and
+      // approval shares the CURRENT text -- so the review must see the edit.
+      db.prepare('UPDATE commsuni_held SET body = ? WHERE id = ? AND profile_id = ? AND resolved IS NULL').bind(text.body, id, me),
+    ]);
+    if ((res?.meta.changes ?? 0) === 0) {
+      // Lost a race: shared meanwhile, deleted, or edited by another device.
+      const now = await db.prepare('SELECT commsuni_id FROM comments WHERE id = ?').bind(id).first<{ commsuni_id: string | null }>();
+      return now?.commsuni_id
+        ? fail(c, 409, 'shared', "Shared to CommsUni; comments there can't be edited.")
+        : fail(c, 409, 'conflict', 'The comment changed meanwhile. Try again.');
+    }
+  }
+
+  const row = await db
+    .prepare(`SELECT ${COMMENT_COLUMNS} FROM comments c JOIN profiles p ON p.id = c.author_id ${IMAGE_JOIN} WHERE c.id = ?`)
+    .bind(id)
+    .first<CommentRow>();
+  return c.json(shapeComment(row!, me));
+});
+
+// ── GET /v1/comments/:id/revisions — the edit history, open ─────────────────
+//
+// The same visibility as GET /v1/comments/:id (deleted, hidden, a gone author,
+// a block either way, a private author: 404), so history is never a way round
+// any of them. A deleted comment's revisions are unreachable with it.
+// Newest first, the current version on top and marked.
+
+comments.get('/comments/:id/revisions', async (c) => {
+  const me = await optionalViewer(c.env, c.req.header('Authorization'));
+  const id = c.req.param('id');
+  const row = await c.env.DB.prepare(
+    `SELECT c.body, c.is_spoiler, COALESCE(c.edited_at, c.created_at) AS at
+     FROM comments c JOIN profiles p ON p.id = c.author_id
+     WHERE c.id = ? AND c.deleted_at IS NULL AND c.hidden_at IS NULL AND p.deleted_at IS NULL
+       AND ${NOT_BLOCKED} AND ${AUTHOR_VISIBLE}`,
+  )
+    .bind(id, me, me, me, me)
+    .first<{ body: string; is_spoiler: number; at: string }>();
+  if (!row) return fail(c, 404, 'not_found', 'No such comment.');
+
+  const older = await c.env.DB.prepare(
+    'SELECT body, is_spoiler, created_at FROM comment_revisions WHERE comment_id = ? ORDER BY created_at DESC, id DESC',
+  )
+    .bind(id)
+    .all<{ body: string; is_spoiler: number; created_at: string }>();
+  return c.json({
+    items: [
+      { body: row.body, is_spoiler: row.is_spoiler, created_at: row.at, current: true },
+      ...(older.results ?? []).map((r) => ({ ...r, current: false })),
+    ],
+  });
 });
 
 // ── likes ────────────────────────────────────────────────────────────────────

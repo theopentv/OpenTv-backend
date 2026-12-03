@@ -95,6 +95,7 @@ const MIGRATION_FILES = [
   '../migrations/0076_shared_tracking.sql',
   '../migrations/0082_affiliates.sql',
   '../migrations/0083_affiliate_password.sql',
+  '../migrations/0084_comment_revisions.sql',
 ];
 
 export const MIGRATIONS = MIGRATION_FILES.map((p) =>

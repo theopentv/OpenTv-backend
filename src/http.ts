@@ -30,6 +30,10 @@ export type ErrorCode =
   | 'blocked'
   // Words the check before CommsUni held (§A11.1): a reply that was not posted.
   | 'held'
+  // A comment shared to CommsUni: its words can no longer be edited (PATCH).
+  | 'shared'
+  // The comment changed between reading it and writing the edit; try again.
+  | 'conflict'
   // The image binding is absent from this deployment — a capability that is
   // off, not a request that was wrong.
   | 'unavailable'
