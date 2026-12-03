@@ -778,8 +778,8 @@ export function parseTargets(raw: readonly string[]): ParsedTarget[] | null {
 
 // ── comments ─────────────────────────────────────────────────────────────────
 
-/** 1–2,000 characters after trim. Emoji-only is a legitimate comment. */
-export const COMMENT_BODY_MAX = 2000;
+/** 1–10,000 characters after trim (2,000 until 3 Dec 2026: a critic reviewing a show season by season ran out). Emoji-only is a legitimate comment. */
+export const COMMENT_BODY_MAX = 10000;
 
 /** The thread page. 25 by default, never more than 50 (docs/IMPLEMENTATION.md Step 3). */
 export const COMMENT_PAGE_DEFAULT = 25;

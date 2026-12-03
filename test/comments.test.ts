@@ -125,7 +125,7 @@ describe('validateCommentBody', () => {
     expect(validateCommentBody('  hello  ')).toEqual({ ok: true, body: 'hello' });
   });
 
-  it('accepts exactly 2,000 and rejects 2,001', () => {
+  it('accepts exactly the limit and rejects one more', () => {
     expect(validateCommentBody('a'.repeat(COMMENT_BODY_MAX)).ok).toBe(true);
     expect(validateCommentBody('a'.repeat(COMMENT_BODY_MAX + 1))).toEqual({
       ok: false,
@@ -135,7 +135,7 @@ describe('validateCommentBody', () => {
 
   it('allows an emoji-only body, and counts code points not UTF-16 units', () => {
     expect(validateCommentBody('😭😭😭')).toEqual({ ok: true, body: '😭😭😭' });
-    // 2,000 emoji are 4,000 UTF-16 units and must still be accepted.
+    // a limit of emoji is twice that in UTF-16 units and must still be accepted.
     expect(validateCommentBody('😭'.repeat(COMMENT_BODY_MAX)).ok).toBe(true);
     expect(validateCommentBody('😭'.repeat(COMMENT_BODY_MAX + 1)).ok).toBe(false);
   });
