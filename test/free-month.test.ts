@@ -1,7 +1,16 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { call, freshDatabase, insertProfile, makeEnv, tokenFor } from './harness';
 import { FREE_MONTH_ENDS, FREE_MONTH_OPEN_KEY, freeMonthUntil, grantCountedIn } from '@/routes/free-month';
 import type { Env } from '@/env';
+
+// The claim window closed on 2 Dec 2026 (CLAIM_UNTIL); these tests describe it
+// while open, so the clock is held inside it rather than following the calendar.
+const realNow = Date.now;
+beforeEach(() => {
+  const t0 = Date.parse('2026-12-01T12:00:00.000Z') - realNow();
+  vi.spyOn(Date, 'now').mockImplementation(() => realNow() + t0);
+});
+afterEach(() => vi.mocked(Date.now).mockRestore?.());
 import { sign } from '@/session';
 
 /**
